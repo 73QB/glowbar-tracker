@@ -209,3 +209,33 @@ export function validateProject(project) {
   };
 }
 
+/**
+ * Khởi tạo một Mốc Đếm Ngược Ngày (Countdown Milestone) chuẩn hóa & bất biến (R102, R103)
+ * @param {Object} input
+ * @returns {Object} CountdownMilestone
+ */
+export function createCountdown(input = {}) {
+  const now = Date.now();
+  const rawTitle = typeof input.title === 'string' ? input.title.trim() : '';
+  const title = rawTitle.length > 0 ? rawTitle : 'Mốc mục tiêu';
+
+  const rawDate = typeof input.targetDate === 'string' ? input.targetDate.trim() : '';
+  const isValidDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate);
+  const targetDate = isValidDate ? rawDate : formatDateKey(now + 30 * 86400000);
+
+  const rawEmoji = typeof input.emoji === 'string' ? input.emoji.trim() : '';
+  const emoji = rawEmoji.length > 0 ? rawEmoji.slice(0, 4) : '🎯';
+
+  const createdAt = Number.isFinite(Number(input.createdAt)) ? Number(input.createdAt) : now;
+  const updatedAt = Number.isFinite(Number(input.updatedAt)) ? Number(input.updatedAt) : now;
+
+  return {
+    id: typeof input.id === 'string' && input.id.trim() ? input.id.trim() : generateId('cd'),
+    title,
+    targetDate,
+    emoji,
+    createdAt,
+    updatedAt
+  };
+}
+

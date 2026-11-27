@@ -46,6 +46,31 @@
       </div>
     </header>
 
+    <!-- THANH ĐIỀU HƯỚNG & CHỌN NHANH DỰ ÁN (SINGLE-PROJECT SWITCHER — PHONG CÁCH ẢNH 3) -->
+    <nav class="project-nav-bar" aria-label="Chọn nhanh từng dự án riêng lẻ">
+      <div class="project-search-pill">
+        <span class="project-search-pill__icon" aria-hidden="true">🔍</span>
+        <input
+          type="search"
+          id="projectSearchInput"
+          class="project-search-pill__input"
+          placeholder="Tìm dự án hoặc đầu việc..."
+          aria-label="Tìm kiếm dự án hoặc đầu việc"
+        />
+        <button type="button" id="btnClearProjectSearch" class="project-search-pill__btn" hidden>
+          Xóa
+        </button>
+      </div>
+
+      <div class="project-nav-pills" id="projectNavPills" role="tablist" aria-label="Chuyển đổi hiển thị dự án">
+        <!-- Render động các nút chọn dự án bởi app.js -->
+      </div>
+
+      <button type="button" id="btnProjectFocusToggle" class="project-nav-cta" title="Mở nhanh một dự án hoặc quay lại xem tất cả">
+        🎯 Xem 1 dự án
+      </button>
+    </nav>
+
     <!-- THỐNG KÊ TỔNG QUAN NHANH (KPI CARDS) -->
     <section class="kpi-strip" aria-label="Tổng quan năng lượng">
       <div class="kpi-card">
@@ -88,62 +113,98 @@
           </button>
         </div>
 
+        <!-- BANNER CHẾ ĐỘ XEM RIÊNG 1 DỰ ÁN (HIỆN KHI ĐANG FOCUS 1 PROJECT) -->
+        <div id="focusModeBanner" class="focus-mode-banner" hidden>
+          <span class="focus-mode-banner__text" id="focusModeBannerText"></span>
+          <button type="button" id="btnExitFocusMode" class="btn btn--ghost focus-mode-banner__btn">
+            ← Hiện tất cả dự án
+          </button>
+        </div>
+
         <div id="projectsContainer" class="projects-list">
           <!-- Render động bởi src/ui/app.js -->
         </div>
       </section>
 
-      <!-- CỘT PHẢI: TRẠM ĐẾM GIỜ FOCUS TIMER, CHUỖI GIỮ LỬA HEATMAP & NHẬT KÝ GIỜ -->
-      <aside class="control-column" aria-label="Bộ đếm giờ tập trung Focus Timer">
-        <div class="timer-dock" id="timerDock">
-          <div class="timer-dock__header">
-            <span class="timer-dock__tag">⚡ FOCUS TIMER</span>
-            <span class="timer-dock__status" id="timerStateBadge">Sẵn sàng</span>
+      <!-- CỘT PHẢI: BỘ ĐẾM NGƯỢC NGÀY (DAY COUNTDOWN), CHUỖI GIỮ LỬA HEATMAP & HƯỚNG DẪN -->
+      <aside class="control-column" aria-label="Bộ đếm ngược ngày và thống kê thói quen">
+        <div class="countdown-dock" id="countdownDock">
+          <div class="countdown-dock__header">
+            <span class="timer-dock__tag">⏳ ĐẾM NGƯỢC NGÀY</span>
+            <span class="timer-dock__status" id="countdownStatusBadge">Chưa có mốc</span>
           </div>
 
-          <div class="timer-display" id="timerDisplayRing">
-            <div class="timer-display__time" id="timerClockText">25:00</div>
-            <div class="timer-display__target" id="timerTargetLabel">Chọn một đầu việc bên dưới để bắt đầu</div>
-            <div class="timer-mini-bar">
-              <div class="timer-mini-bar__fill" id="timerProgressBar" style="width: 0%"></div>
+          <!-- MÀN HÌNH CHÍNH HIỂN THỊ SỐ NGÀY CÒN LẠI -->
+          <div class="countdown-hero" id="countdownHeroDisplay">
+            <div class="countdown-hero__title" id="countdownHeroTitle">🎯 Đặt mốc thời gian quan trọng</div>
+            <div class="countdown-hero__days-wrap">
+              <strong class="countdown-hero__number" id="countdownHeroNumber">--</strong>
+              <span class="countdown-hero__unit" id="countdownHeroUnit">NGÀY CÒN LẠI</span>
+            </div>
+            <div class="countdown-hero__subclock" id="countdownHeroSubClock">Thêm mốc ngày đích bên dưới để bắt đầu đếm ngược</div>
+            <div class="countdown-hero__date" id="countdownHeroDate">📅 Chưa chọn ngày đích</div>
+            <div class="timer-mini-bar" aria-label="Tiến độ chặng thời gian">
+              <div class="timer-mini-bar__fill" id="countdownHeroProgress" style="width: 0%"></div>
             </div>
           </div>
 
-          <div class="timer-form">
-            <label class="form-label" for="timerSubTaskSelect">Đầu việc đang tập trung (Sub-bar)</label>
-            <select id="timerSubTaskSelect" class="form-select">
-              <option value="">-- Chọn công việc cần bấm giờ --</option>
-            </select>
+          <!-- DANH SÁCH CÁC MỐC ĐẾM NGƯỢC ĐÃ LƯU -->
+          <div class="countdown-section-bar">
+            <span class="countdown-section-bar__label">📌 Các mốc thời gian (<span id="countdownTotalCount">0</span>)</span>
+            <button type="button" id="btnToggleCountdownForm" class="countdown-add-toggle" aria-expanded="false">
+              + Thêm mốc mới
+            </button>
+          </div>
 
-            <div class="timer-presets" role="group" aria-label="Chọn nhanh thời lượng">
-              <button type="button" class="preset-btn" data-minutes="15">15 phút</button>
-              <button type="button" class="preset-btn preset-btn--active" data-minutes="25">25 phút</button>
-              <button type="button" class="preset-btn" data-minutes="45">45 phút</button>
-              <button type="button" class="preset-btn" data-minutes="60">60 phút</button>
+          <div class="countdown-list" id="countdownList">
+            <!-- Render động danh sách các mốc bởi app.js -->
+          </div>
+
+          <!-- FORM THÊM / SỬA MỐC ĐẾM NGƯỢC -->
+          <form id="formCountdown" class="countdown-form" hidden>
+            <input type="hidden" id="countdownEditId" value="" />
+            <div class="countdown-form__field">
+              <label class="form-label" for="inputCountdownTitle">Tên sự kiện / mốc mục tiêu</label>
+              <input
+                type="text"
+                id="inputCountdownTitle"
+                class="form-input"
+                placeholder="VD: Bảo vệ Khóa luận, Thi HSK1..."
+                maxlength="80"
+                required
+              />
             </div>
 
-            <div class="timer-custom-row">
-              <label for="timerCustomMinutes" class="form-label">Thời lượng (phút):</label>
-              <input type="number" id="timerCustomMinutes" class="form-input form-input--compact" min="1" max="480" step="1" value="25" />
+            <div class="countdown-form__field">
+              <label class="form-label" for="inputCountdownDate">Chọn ngày đích đến</label>
+              <input type="date" id="inputCountdownDate" class="form-input" required />
             </div>
 
-            <div class="timer-controls">
-              <button type="button" id="btnTimerStartPause" class="btn btn--primary btn--full">
-                ▶ Bắt Đầu Tập Trung
+            <div class="countdown-presets" role="group" aria-label="Chọn nhanh mốc ngày">
+              <button type="button" class="preset-btn countdown-preset-btn" data-days="7">+7 ngày</button>
+              <button type="button" class="preset-btn countdown-preset-btn" data-days="30">+30 ngày</button>
+              <button type="button" class="preset-btn countdown-preset-btn" data-days="90">+90 ngày</button>
+              <button type="button" class="preset-btn countdown-preset-btn" data-days="365">+1 năm</button>
+            </div>
+
+            <div class="countdown-emojis" role="group" aria-label="Chọn biểu tượng">
+              <button type="button" class="countdown-emoji-btn countdown-emoji-btn--active" data-emoji="🎯">🎯</button>
+              <button type="button" class="countdown-emoji-btn" data-emoji="🎓">🎓</button>
+              <button type="button" class="countdown-emoji-btn" data-emoji="🔥">🔥</button>
+              <button type="button" class="countdown-emoji-btn" data-emoji="🏆">🏆</button>
+              <button type="button" class="countdown-emoji-btn" data-emoji="✈️">✈️</button>
+              <button type="button" class="countdown-emoji-btn" data-emoji="📅">📅</button>
+            </div>
+
+            <div class="countdown-form__actions">
+              <button type="submit" id="btnSaveCountdown" class="btn btn--primary btn--full">
+                ✓ Lưu Mốc Đếm Ngược
               </button>
-              <div class="timer-controls__secondary">
-                <button type="button" id="btnTimerCompleteNow" class="btn btn--success" title="Hoàn thành phiên ngay và cộng điểm tiến độ vào thanh bar">
-                  ✓ Hoàn tất &amp; Nhích Bar
-                </button>
-                <button type="button" id="btnTimerFastForward" class="btn btn--ghost" title="Tua nhanh +5 phút để kiểm thử hiệu ứng tăng thanh bar tức thì">
-                  ⏩ +5p (Test)
-                </button>
-                <button type="button" id="btnTimerReset" class="btn btn--danger-ghost" title="Hủy phiên đếm giờ">
-                  ✕ Hủy
-                </button>
-              </div>
+              <button type="button" id="btnCancelCountdownForm" class="btn btn--ghost">
+                Hủy
+              </button>
             </div>
-          </div>
+          </form>
         </div>
 
         <!-- THẺ CHUỖI GIỮ LỬA & BIỂU ĐỒ NHIỆT (STREAK & HEATMAP 28 NGÀY) -->
@@ -170,30 +231,6 @@
               <span class="heatmap-cell heatmap-cell--lv-4"></span>
               <span>Nhiều</span>
             </div>
-          </div>
-        </div>
-
-        <!-- THẺ NHẬT KÝ GIỜ TẬP TRUNG (FOCUS TIMER SESSION LOG) -->
-        <div class="analytics-card" id="timerLogCard">
-          <div class="analytics-card__header">
-            <h3 class="analytics-card__title">📊 Nhật Ký Phiên Tập Trung</h3>
-            <button type="button" id="btnClearTimerLogs" class="btn-mini-link" title="Xóa lịch sử nhật ký phiên">Xóa log</button>
-          </div>
-          <div class="timer-log-summary" id="timerLogSummary">
-            <div class="timer-log-stat">
-              <span>Hôm nay</span>
-              <strong id="timerLogTodayMins">0 phút</strong>
-            </div>
-            <div class="timer-log-stat">
-              <span>7 ngày qua</span>
-              <strong id="timerLogWeekHours">0.0h</strong>
-            </div>
-          </div>
-          <div class="timer-log-top" id="timerLogTopProject">
-            🏆 Đầu tư nhiều nhất tuần: <strong>Chưa có dữ liệu</strong>
-          </div>
-          <div class="timer-logs-list" id="timerLogsList">
-            <!-- Danh sách các phiên Focus Timer gần đây -->
           </div>
         </div>
 

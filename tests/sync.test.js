@@ -111,5 +111,33 @@ describe('M08 · sync.js — Lưu trữ Offline-first & Hợp nhất dữ liệu
     const merged = mergeRemoteState(a, b);
     assert.equal(merged.timerLogs.length, 1, 'Không được cộng đôi phiên tập trung');
   });
+
+  it('[E07] Hợp nhất Union danh sách mốc Đếm Ngược Ngày (countdowns) & tôn trọng deletedCountdownIds', () => {
+    const localState = {
+      updatedAt: 5000,
+      projects: [],
+      deletedCountdownIds: [],
+      countdowns: [
+        { id: 'cd1', title: 'Thi HSK1', targetDate: '2026-12-20', emoji: '🎓', updatedAt: 3000 },
+        { id: 'cd2', title: 'Mốc đã xóa trên PC', targetDate: '2026-12-30', emoji: '🎯', updatedAt: 2000 }
+      ]
+    };
+    const remoteState = {
+      updatedAt: 6000,
+      projects: [],
+      deletedCountdownIds: ['cd2'],
+      countdowns: [
+        { id: 'cd1', title: 'Thi HSK1 (Sửa trên PC)', targetDate: '2026-12-22', emoji: '🎓', updatedAt: 6000 },
+        { id: 'cd3', title: 'Bảo vệ Khóa luận', targetDate: '2027-05-15', emoji: '🏆', updatedAt: 6000 }
+      ]
+    };
+
+    const merged = mergeRemoteState(localState, remoteState);
+    const cdIds = merged.countdowns.map((c) => c.id);
+    assert.ok(cdIds.includes('cd1'), 'Giữ mốc chung cd1');
+    assert.ok(cdIds.includes('cd3'), 'Hợp nhất mốc mới cd3 từ đám mây');
+    assert.ok(!cdIds.includes('cd2'), 'Xóa mốc cd2 theo deletedCountdownIds');
+    assert.equal(merged.countdowns.find((c) => c.id === 'cd1').title, 'Thi HSK1 (Sửa trên PC)');
+  });
 });
 

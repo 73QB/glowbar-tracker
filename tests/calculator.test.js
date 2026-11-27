@@ -4,7 +4,7 @@
  */
 
 import { describe, it, assert } from './test-harness.js';
-import { createProject, formatDateKey } from '../src/core/models.js';
+import { createProject, createCountdown, formatDateKey } from '../src/core/models.js';
 import {
   calculateMasterProgress,
   applyQuickAction,
@@ -18,7 +18,10 @@ import {
   toggleArchiveProject,
   checkProjectFrozen,
   forecastProjectCompletion,
-  calculateStreakAndHeatmap
+  calculateStreakAndHeatmap,
+  splitSubTasksByCompletion,
+  filterVisibleProjects,
+  calculateCountdownStatus
 } from '../src/core/calculator.js';
 
 describe('M05 · calculator.js — Lõi tính toán 2 chế độ & Level Up', () => {
@@ -240,6 +243,67 @@ describe('M05 · calculator.js — Lõi tính toán 2 chế độ & Level Up', (
     );
     assert.equal(streakRes.currentStreak, 3);
     assert.equal(streakRes.cells.length, 28);
+  });
+
+  it('[V2.4 · 01] Tách đầu việc Đang làm & Ngăn kéo Đã hoàn thành giữ nguyên chỉ số gốc (R102)', () => {
+    const subs = [
+      { id: 's1', title: 'HSK1.9', progressPercent: 100 },
+      { id: 's2', title: 'HSK1.10', progressPercent: 100 },
+      { id: 's3', title: 'HSK1.11', progressPercent: 20 }
+    ];
+    const { active, completed } = splitSubTasksByCompletion(subs);
+    assert.equal(active.length, 1, 'Chỉ có 1 đầu việc đang làm');
+    assert.equal(active[0].subTask.id, 's3');
+    assert.equal(active[0].originalIndex, 2, 'Giữ nguyên chỉ số gốc trong mảng');
+    assert.equal(completed.length, 2, 'Có 2 đầu việc đã hoàn thành vào ngăn kéo');
+    assert.equal(completed[0].originalIndex, 0);
+    assert.equal(completed[1].originalIndex, 1);
+  });
+
+  it('[V2.4 · 02] Bộ Đếm Ngược Ngày (Countdown) tính đúng số ngày theo giờ địa phương cho Tương lai / Hôm nay / Quá khứ (R103)', () => {
+    const nowMs = new Date(2026, 10, 28, 14, 30, 0, 0).getTime(); // 28/11/2026 14:30 local
+    const futureCd = createCountdown({
+      title: 'Thi HSK1',
+      targetDate: '2026-12-08',
+      createdAt: new Date(2026, 10, 18, 0, 0, 0, 0).getTime()
+    });
+    const futureRes = calculateCountdownStatus(futureCd, nowMs);
+    assert.equal(futureRes.status, 'upcoming');
+    assert.equal(futureRes.daysRemaining, 10, 'Từ 28/11 đến 08/12 phải đúng 10 ngày');
+    assert.equal(futureRes.formattedTargetDate, '08/12/2026');
+    assert.ok(futureRes.progressPercent >= 0 && futureRes.progressPercent <= 100);
+
+    const todayCd = createCountdown({ title: 'Ngày thi', targetDate: '2026-11-28' });
+    const todayRes = calculateCountdownStatus(todayCd, nowMs);
+    assert.equal(todayRes.status, 'today');
+    assert.equal(todayRes.daysRemaining, 0);
+    assert.equal(todayRes.progressPercent, 100);
+
+    const pastCd = createCountdown({ title: 'Mốc đã qua', targetDate: '2026-11-25' });
+    const pastRes = calculateCountdownStatus(pastCd, nowMs);
+    assert.equal(pastRes.status, 'past');
+    assert.equal(pastRes.daysRemaining, -3);
+    assert.equal(pastRes.absDays, 3);
+  });
+
+  it('[V2.4 · 03] Lọc chế độ xem riêng 1 dự án (Single-Project Focus) & Tìm kiếm theo từ khóa', () => {
+    const p1 = createProject({ id: 'p1', title: 'Khóa Luận Tốt Nghiệp', subTasks: [{ title: 'AI Model' }] });
+    const p2 = createProject({ id: 'p2', title: 'Từ vựng H1', subTasks: [{ title: 'HSK1.11' }] });
+    const list = [p1, p2];
+
+    const focused = filterVisibleProjects(list, { focusedProjectId: 'p2' });
+    assert.equal(focused.isFocusMode, true);
+    assert.equal(focused.items.length, 1, 'Chế độ xem riêng chỉ hiển thị duy nhất 1 dự án');
+    assert.equal(focused.items[0].id, 'p2');
+
+    const searched = filterVisibleProjects(list, { searchQuery: 'hsk1.11' });
+    assert.equal(searched.isFocusMode, false);
+    assert.equal(searched.items.length, 1, 'Tìm kiếm khớp theo tên đầu việc con');
+    assert.equal(searched.items[0].id, 'p2');
+
+    const fallback = filterVisibleProjects(list, { focusedProjectId: 'non_existent' });
+    assert.equal(fallback.isFocusMode, false);
+    assert.equal(fallback.items.length, 2, 'Tự quay về hiển thị toàn bộ khi ID không tồn tại');
   });
 });
 

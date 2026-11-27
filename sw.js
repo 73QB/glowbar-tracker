@@ -3,7 +3,7 @@
  * Phục vụ: F12, C01, C05, AC09
  */
 
-const CACHE_NAME = 'glowbar-pwa-cache-v6';
+const CACHE_NAME = 'glowbar-pwa-cache-v7';
 const STATIC_ASSETS = [
   './',
   './index.html',

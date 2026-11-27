@@ -720,3 +720,195 @@ export function calculateStreakAndHeatmap(activityLog = {}, nowMs = Date.now(), 
   };
 }
 
+/**
+ * Tách danh sách Sub-bar thành 2 nhóm: đang/sắp làm (< 100%) và đã hoàn thành (100%)
+ * Giữ nguyên chỉ số gốc (originalIndex) để thao tác kéo thả & đổi thứ tự luôn chuẩn xác (R102)
+ * @param {Array} subTasks
+ * @returns {{ active: Array<{ subTask: Object, originalIndex: number }>, completed: Array<{ subTask: Object, originalIndex: number }> }}
+ */
+export function splitSubTasksByCompletion(subTasks = []) {
+  const active = [];
+  const completed = [];
+  if (!Array.isArray(subTasks)) {
+    return { active, completed };
+  }
+
+  subTasks.forEach((subTask, originalIndex) => {
+    if (!subTask || typeof subTask !== 'object') return;
+    if (Number(subTask.progressPercent) >= 100) {
+      completed.push({ subTask, originalIndex });
+    } else {
+      active.push({ subTask, originalIndex });
+    }
+  });
+
+  return { active, completed };
+}
+
+/**
+ * Lọc danh sách dự án hiển thị theo chế độ xem 1 dự án riêng lẻ (Single-Project Focus),
+ * bộ lọc trạng thái (active/pinned/archived) và từ khóa tìm kiếm (R102)
+ * @param {Array} projects
+ * @param {{ filterView?: string, focusedProjectId?: string | null, searchQuery?: string }} [options]
+ * @returns {{ items: Array, focusedProject: Object | null, isFocusMode: boolean }}
+ */
+export function filterVisibleProjects(
+  projects = [],
+  { filterView = 'active', focusedProjectId = null, searchQuery = '' } = {}
+) {
+  const allProjects = Array.isArray(projects) ? projects : [];
+
+  if (focusedProjectId) {
+    const found = allProjects.find((p) => p && p.id === focusedProjectId);
+    if (found) {
+      return {
+        items: [found],
+        focusedProject: found,
+        isFocusMode: true
+      };
+    }
+  }
+
+  let baseList = [];
+  if (filterView === 'pinned') {
+    baseList = allProjects.filter((p) => p && p.pinned && !p.archived);
+  } else if (filterView === 'archived') {
+    baseList = allProjects.filter((p) => p && p.archived);
+  } else {
+    const pinnedList = allProjects.filter((p) => p && !p.archived && p.pinned);
+    const unpinnedList = allProjects.filter((p) => p && !p.archived && !p.pinned);
+    baseList = [...pinnedList, ...unpinnedList];
+  }
+
+  const query = typeof searchQuery === 'string' ? searchQuery.trim().toLowerCase() : '';
+  if (!query) {
+    return {
+      items: baseList,
+      focusedProject: null,
+      isFocusMode: false
+    };
+  }
+
+  const matched = baseList.filter((p) => {
+    if (String(p.title || '').toLowerCase().includes(query)) return true;
+    return (p.subTasks || []).some(
+      (s) =>
+        String(s.title || '').toLowerCase().includes(query) ||
+        String(s.note || '').toLowerCase().includes(query)
+    );
+  });
+
+  return {
+    items: matched,
+    focusedProject: null,
+    isFocusMode: false
+  };
+}
+
+/**
+ * Tính toán trạng thái bộ đếm ngược ngày theo giờ địa phương (không bị lệch múi giờ UTC) (R102, R103)
+ * @param {Object} countdown - { id, title, targetDate: 'YYYY-MM-DD', emoji, createdAt }
+ * @param {number} [nowMs]
+ * @returns {{
+ *   status: 'upcoming' | 'today' | 'past',
+ *   daysRemaining: number,
+ *   absDays: number,
+ *   exactDays: number,
+ *   hours: number,
+ *   minutes: number,
+ *   seconds: number,
+ *   progressPercent: number,
+ *   formattedTargetDate: string,
+ *   weekdayLabel: string,
+ *   statusBadge: string
+ * }}
+ */
+export function calculateCountdownStatus(countdown, nowMs = Date.now()) {
+  const currentMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const nowDate = new Date(currentMs);
+  const todayMidnightMs = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate(),
+    0,
+    0,
+    0,
+    0
+  ).getTime();
+
+  const rawDate = typeof countdown?.targetDate === 'string' ? countdown.targetDate.trim() : '';
+  let targetDateObj;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+    const [y, m, d] = rawDate.split('-').map(Number);
+    targetDateObj = new Date(y, m - 1, d, 0, 0, 0, 0);
+  } else {
+    targetDateObj = new Date(todayMidnightMs);
+  }
+
+  const targetMidnightMs = targetDateObj.getTime();
+  const daysRemaining = Math.round((targetMidnightMs - todayMidnightMs) / 86400000);
+  const absDays = Math.abs(daysRemaining);
+
+  let status = 'today';
+  if (daysRemaining > 0) status = 'upcoming';
+  else if (daysRemaining < 0) status = 'past';
+
+  const exactDiffMs = Math.max(0, targetMidnightMs - currentMs);
+  const exactDays = Math.floor(exactDiffMs / 86400000);
+  const hours = Math.floor((exactDiffMs % 86400000) / 3600000);
+  const minutes = Math.floor((exactDiffMs % 3600000) / 60000);
+  const seconds = Math.floor((exactDiffMs % 60000) / 1000);
+
+  // Tính % chặng đường từ ngày tạo mốc đến ngày đích (kẹp [0, 100])
+  const createdMs = Number.isFinite(Number(countdown?.createdAt)) ? Number(countdown.createdAt) : todayMidnightMs;
+  const createdDate = new Date(createdMs);
+  const startMidnightMs = new Date(
+    createdDate.getFullYear(),
+    createdDate.getMonth(),
+    createdDate.getDate(),
+    0,
+    0,
+    0,
+    0
+  ).getTime();
+
+  let progressPercent = 0;
+  if (status === 'today' || status === 'past') {
+    progressPercent = 100;
+  } else {
+    const totalSpanMs = targetMidnightMs - startMidnightMs;
+    if (totalSpanMs > 0) {
+      const elapsedMs = Math.max(0, currentMs - startMidnightMs);
+      progressPercent = clampAndRound((elapsedMs / totalSpanMs) * 100, 0, 100);
+    }
+  }
+
+  const weekdays = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
+  const weekdayLabel = weekdays[targetDateObj.getDay()] || '';
+  const dd = String(targetDateObj.getDate()).padStart(2, '0');
+  const mm = String(targetDateObj.getMonth() + 1).padStart(2, '0');
+  const yyyy = targetDateObj.getFullYear();
+  const formattedTargetDate = `${dd}/${mm}/${yyyy}`;
+
+  let statusBadge = '🔥 Hôm nay!';
+  if (status === 'upcoming') {
+    statusBadge = `Còn ${daysRemaining} ngày`;
+  } else if (status === 'past') {
+    statusBadge = `Đã qua ${absDays} ngày`;
+  }
+
+  return {
+    status,
+    daysRemaining,
+    absDays,
+    exactDays,
+    hours,
+    minutes,
+    seconds,
+    progressPercent,
+    formattedTargetDate,
+    weekdayLabel,
+    statusBadge
+  };
+}
+

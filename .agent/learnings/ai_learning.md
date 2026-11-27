@@ -71,12 +71,12 @@
 
 | Mục | Giá trị |
 |---|---|
-| **Phiên bản hiện tại** | `V2.3` (Rà soát toàn dự án: sửa 6 lỗi Focus Timer/đồng bộ + chuông & thông báo hết phiên, đếm ngược trên tiêu đề tab) |
-| **Task vừa hoàn thành** | `T8.1 — Rà soát & gia cố Focus Timer, đồng bộ đa thiết bị; thêm báo hiệu hết phiên` |
+| **Phiên bản hiện tại** | `V2.4` (Ngăn kéo Đầu việc Đã Hoàn Thành, Bộ Đếm Ngược Ngày thay Focus Timer & Thanh Chuyển Đổi Xem Riêng 1 Dự Án) |
+| **Task vừa hoàn thành** | `T9.1 — Ngăn kéo Task hoàn thành, Bộ Đếm Ngược Ngày (Day Countdown) & Chế độ Xem Riêng 1 Dự Án` |
 | **Task kế tiếp** | Hệ thống đang vận hành hoàn thiện ở trạng thái tốt nhất |
-| **Tình trạng build / test** | ✅ **17/17 Test Cases PASS** (V8 Chromium Headless) + smoke test `index.html` 0 lỗi JS |
+| **Tình trạng build / test** | ✅ **21/21 Test Cases PASS** (V8 Chromium Headless) + smoke test `index.html` 0 lỗi JS |
 | **Triển khai trực tuyến** | GitHub Pages: `https://73qb.github.io/glowbar-tracker/` · Firestore Cloud Sync: `Spark Plan` active |
-| **Cập nhật lần cuối** | `2026-11-12` |
+| **Cập nhật lần cuối** | `2026-11-28` |
 
 ## B2. Kiến thức kỹ thuật cốt lõi đang áp dụng
 
@@ -92,21 +92,24 @@
 - **Cảnh báo Đóng Băng $\ge 3$ ngày (`checkProjectFrozen`):** Tự động phát hiện các dự án chưa đạt 100% và không có tiến độ mới (`lastProgressAt`) từ 3 ngày trở lên để gắn nhãn nhắc nhở viền nguội.
 - **Chuỗi Giữ Lửa (Streak) & Heatmap 28 ngày (`calculateStreakAndHeatmap`):** Theo dõi `activityLog` theo từng ngày (`YYYY-MM-DD`), tính chuỗi liên tiếp lùi từ hôm nay/hôm qua và vẽ lưới 28 ô mật độ năng lượng.
 - **Hệ Thống Hoàn Tác Đa Tầng (Undo Stack):** Ngăn xếp lưu ảnh chụp trạng thái (`MAX_UNDO_DEPTH = 30`), hỗ trợ phím tắt `Ctrl + Z`, nút Undo Top-bar và nút Hoàn tác ngay trên Toast.
-- **Đồng Bộ Đa Thiết Bị Pull-Before-Push & Union Merge (`M08`):** Luôn kéo dữ liệu đám mây về trước khi cho phép đẩy lên, hợp nhất danh sách dự án cả 2 máy (Union) và dùng mảng `deletedProjectIds` (Tombstones) để xóa dứt điểm dự án trên mọi thiết bị.
+- **Đồng Bộ Đa Thiết Bị Pull-Before-Push & Union Merge (`M08`):** Luôn kéo dữ liệu đám mây về trước khi cho phép đẩy lên, hợp nhất danh sách `projects` và `countdowns` của cả 2 máy (Union) kèm `deletedProjectIds` / `deletedCountdownIds` (Tombstones) để xóa dứt điểm trên mọi thiết bị.
+- **Ngăn Kéo Đầu Việc Đã Hoàn Thành (`splitSubTasksByCompletion`):** Tự động tách Sub-bar đạt `100%` vào ngăn kéo thu gọn mặc định (mở/đóng mượt 60fps bằng CSS Grid `0fr -> 1fr` và mũi tên xoay `180deg`), giữ nguyên `originalIndex` để kéo thả và nút `↑`/`↓` hoạt động chuẩn xác trong cùng nhóm.
+- **Bộ Đếm Ngược Ngày Không Lệch Múi Giờ (`createCountdown`, `calculateCountdownStatus`):** Thay thế Focus Timer trên cột phải bằng trạm đếm ngược nhiều mốc sự kiện, phân tích `YYYY-MM-DD` theo `00:00` giờ địa phương (không bị lệch múi giờ UTC), hiển thị số ngày lớn `tabular-nums`, chi tiết `giờ:phút:giây` trực tiếp mỗi giây và thanh tiến độ thời gian.
+- **Thanh Chọn Nhanh & Xem Riêng 1 Dự Án (`filterVisibleProjects`, `setFocusedProject`):** Thanh điều hướng ngang đầu trang (kèm ô tìm kiếm nhanh dự án/đầu việc + các nút pill dự án + nút `🎯 Xem 1 dự án` / `← Hiện tất cả`) cho phép chỉ hiển thị duy nhất 1 dự án lên màn hình để tập trung tối đa.
 
 ## B3. Thành phần đã hoàn thành
 
 | Module / Hàm | Chức năng | File | Trạng thái | Ghi chú |
 |---|---|---|---|---|
-| `M01` (`index.html`) | Giao diện Neo-Brutalist Positivus & OLED Dark, 3 Dialog Modals, Bộ lọc 3 tab, Heatmap | `index.html` | ✅ | Hỗ trợ Desktop 2 cột & Mobile 1 cột |
-| `M02` (`manifest.json`, `sw.js`) | Đóng gói PWA, Offline Cache `v5` (Network-First) | `manifest.json`, `sw.js` | ✅ | Chuẩn `standalone`, không chặn luồng Firestore |
-| `M03` (`main.css`) | Dark Glow UI, Accordion, OLED Dark Theme, Animation Milestone | `src/styles/main.css` | ✅ | Hiệu ứng `energyPulse` ở mốc 75% & 100% |
-| `M04` (`models.js`) | `createProject`, `createSubTask`, `validateProject`, `formatDateKey` | `src/core/models.js` | ✅ | Đạt 3/3 test (`IN01`, `IN02`, `E01`, `E02`) |
-| `M05` (`calculator.js`) | Tính toán Fixed & Time Pool, Nút cộng/trừ nhanh, Level Up, Sửa tại chỗ, Kéo thả, Ghim, Lưu trữ, Nhân bản, Cảnh báo đóng băng $\ge 3$ ngày, Dự báo ETA, Streak & Heatmap | `src/core/calculator.js` | ✅ | Đạt 6/6 test (`AC01`–`AC03`, `AC05`, tính bất biến `R102`) |
+| `M01` (`index.html`) | Giao diện Positivus & OLED Dark, Thanh chọn dự án ngang, Trạm Đếm Ngược Ngày, Heatmap, 3 Modals | `index.html` | ✅ | Hỗ trợ Desktop 2 cột & Mobile 1 cột |
+| `M02` (`manifest.json`, `sw.js`) | Đóng gói PWA, Offline Cache `v7` (Network-First) | `manifest.json`, `sw.js` | ✅ | Chuẩn `standalone`, không chặn luồng Firestore |
+| `M03` (`main.css`) | Dark Glow UI, Accordion, Ngăn kéo hoàn thành, Countdown Dock, Nav Bar, OLED Dark | `src/styles/main.css` | ✅ | 60fps CSS Grid transitions & `tabular-nums` |
+| `M04` (`models.js`) | `createProject`, `createSubTask`, `createCountdown`, `validateProject`, `formatDateKey` | `src/core/models.js` | ✅ | Đạt 3/3 test (`IN01`, `IN02`, `E01`, `E02`) |
+| `M05` (`calculator.js`) | Fixed & Time Pool, Level Up, Sửa tại chỗ, Kéo thả, Ghim/Archive, Nhân bản, Đóng băng $\ge 3$ ngày, ETA, Heatmap, Tách việc hoàn thành, Lọc xem riêng 1 dự án, Đếm ngược ngày | `src/core/calculator.js` | ✅ | Đạt 9/9 test (`AC01`–`AC03`, `AC05`, `V2.4`, `R102`) |
 | `M06` (`glow.js`) | `computeGlowStyle`, `resolveMilestoneTier` | `src/core/glow.js` | ✅ | Đạt 1/1 test (`AC06`) |
-| `M07` (`timer.js`) | `createTimerState`, `getTimerSnapshot`, `pauseTimer`, `resumeTimer` | `src/core/timer.js` | ✅ | Đạt 1/1 test (`AC04`, `E06`) |
-| `M08` (`sync.js`) | `saveLocalState`, `loadLocalState`, `mergeRemoteState` (Union + Tombstones), `initCloudSync`, `pullNow` | `src/services/sync.js` | ✅ | Đạt 3/3 test (`AC08`, `C05`, `E07`, Union merge) |
-| `M09` (`app.js`) | Điều phối DOM, Sự kiện Accordion, Toast đơn không cộng dồn, Undo `Ctrl + Z`, XSS Sanitizer | `src/ui/app.js` | ✅ | Đạt test chống XSS (`R104`, `AC07`) |
+| `M07` (`timer.js`) | `createTimerState`, `getTimerSnapshot`, `pauseTimer`, `resumeTimer` | `src/core/timer.js` | ✅ | Giữ nguyên lõi thuần khiết (`AC04`, `E06`) — UI thay bằng Đếm Ngược Ngày từ `V2.4` |
+| `M08` (`sync.js`) | `saveLocalState`, `loadLocalState`, `mergeRemoteState` (Union Projects & Countdowns + Tombstones), `initCloudSync`, `pullNow` | `src/services/sync.js` | ✅ | Đạt 6/6 test (`AC08`, `C05`, `E07`) |
+| `M09` (`app.js`) | Điều phối DOM, Ngăn kéo hoàn thành, Đếm ngược ngày live 1s, Thanh chọn dự án riêng lẻ, Undo `Ctrl + Z`, XSS Sanitizer | `src/ui/app.js` | ✅ | Đạt test chống XSS (`R104`, `AC07`) |
 
 ## B4. Lưu ý quan trọng & Bẫy đã gặp (L..)
 
@@ -115,6 +118,7 @@
 - **L03 — Nguyên tắc Pull-Before-Push & Union Merge khi đồng bộ nhiều thiết bị (`sync.js`):** Khi một thiết bị (như điện thoại) mở web muộn hơn sau khi máy tính đã thêm dự án, tuyệt đối không gọi `pushState(appState)` trước khi kéo dữ liệu từ Firestore (`pullNow()`), đồng thời `mergeRemoteState` phải hợp nhất (Union) danh sách `projects` từ cả hai phía kèm `deletedProjectIds` (Tombstones) và dùng `lastWriteId` thay vì so sánh đồng hồ hệ thống giữa các máy.
 - **L04 — Bẫy Focus Timer khi có Undo & nhiều thiết bị:** (1) Ảnh chụp Undo có thể chứa phiên timer đã hết giờ → khi khôi phục phải bỏ `activeTimer` đó, nếu không đồng hồ tự hoàn tất và cộng phút lần nữa. (2) `activeTimer = null` là dữ liệu hợp lệ khi merge — không dùng `??` để rơi về timer cục bộ. (3) Mã nhật ký phiên phải cố định theo phiên (`tlog_<startedAtMs>_<subTaskId>`) để 2 máy cùng hoàn tất không cộng đôi. (4) Nút "Hoàn tất" giữa chừng chỉ cộng số phút thực tế đã trôi qua.
 - **L05 — Không render lại khi dữ liệu đám mây không đổi:** `onRemoteUpdate` so sánh `computeStateSignature` trước/sau merge; chỉ render & hiện toast khi có thay đổi thật, tránh xóa chữ người dùng đang gõ dở trong form sửa tại chỗ.
+- **L06 — Tránh lệch múi giờ UTC khi đếm ngược ngày (`calculator.js`):** Chuỗi từ `<input type="date">` (`YYYY-MM-DD`) nếu truyền trực tiếp vào `new Date('YYYY-MM-DD')` sẽ parse theo `00:00 UTC` gây sai 1 ngày ở Việt Nam (`UTC+7`). Luôn tách `[y, m, d]` và tạo `new Date(y, m - 1, d, 0, 0, 0, 0)` theo giờ địa phương.
 
 ## B5. Lịch sử phiên bản & Mốc khôi phục (V..)
 
@@ -149,3 +153,9 @@
 - **Tính năng mới:** Chuông 3 tiếng (Web Audio) + rung + thông báo hệ thống khi hết phiên; đồng hồ đếm ngược trên tiêu đề tab (`⏱ 12:34 · GlowBar`); nút "🔄 Đồng bộ ngay" luôn có phản hồi (đã khớp / mất mạng / đã đẩy lên).
 - **File thay đổi:** `src/ui/app.js`, `src/services/sync.js`, `sw.js` (`v6`), `tests/sync.test.js`.
 - **Kết quả kiểm thử:** **17/17 PASS** + smoke test `index.html` (2 thẻ render, 0 lỗi JS).
+- **Điểm khôi phục:** Commit Git `e460eda` trên nhánh `main`.
+
+### V2.4 — Ngăn Kéo Task Hoàn Thành, Bộ Đếm Ngược Ngày & Chế Độ Xem Riêng 1 Dự Án · `2026-11-28` · (sau task T9.1)
+- **Đạt được:** (1) Ngăn kéo thu gọn mặc định cho đầu việc đạt `100%` bên trong từng dự án (mở/thu gọn mượt 60fps bằng mũi tên `▾`, hiển thị số lượng hoàn tất & tổng phút, giữ đầu việc đang/sắp làm gọn gàng, hỗ trợ `-10% (Mở lại)` để kéo việc trở lại danh sách đang làm). (2) Thay thế Focus Timer trên cột phải bằng Trạm Đếm Ngược Ngày (`#countdownDock`) hỗ trợ quản lý nhiều mốc thời gian, đếm số ngày lớn `tabular-nums`, chi tiết `giờ:phút:giây` live mỗi giây, chọn nhanh `+7/+30/+90/+365 ngày`, biểu tượng sự kiện và đồng bộ đa thiết bị qua Firestore (`countdowns` + `deletedCountdownIds`). (3) Thanh điều hướng chọn nhanh dự án (phong cách thanh ngang tìm kiếm + nút pill từng dự án + nút `🎯 Xem 1 dự án` / `← Hiện tất cả`) và nút `👁 Chỉ xem dự án này` ngay trên thẻ dự án.
+- **File thay đổi:** `index.html`, `src/styles/main.css`, `src/core/models.js`, `src/core/calculator.js`, `src/services/sync.js`, `src/ui/app.js`, `sw.js` (`v7`), `tests/calculator.test.js`, `tests/sync.test.js`.
+- **Kết quả kiểm thử:** **21/21 PASS** trên V8 Chromium Headless + smoke test `index.html` (0 lỗi JS).

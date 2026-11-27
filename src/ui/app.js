@@ -8,13 +8,13 @@
 import {
   createProject,
   createSubTask,
+  createCountdown,
   formatDateKey,
   generateId
 } from '../core/models.js';
 import {
   calculateMasterProgress,
   applyQuickAction,
-  applyTimerMinutes,
   levelUpProject,
   updateProjectDetails,
   updateSubTaskDetails,
@@ -25,15 +25,12 @@ import {
   toggleArchiveProject,
   checkProjectFrozen,
   forecastProjectCompletion,
-  calculateStreakAndHeatmap
+  calculateStreakAndHeatmap,
+  splitSubTasksByCompletion,
+  filterVisibleProjects,
+  calculateCountdownStatus
 } from '../core/calculator.js';
 import { computeGlowStyle } from '../core/glow.js';
-import {
-  createTimerState,
-  getTimerSnapshot,
-  pauseTimer,
-  resumeTimer
-} from '../core/timer.js';
 import {
   loadLocalState,
   saveLocalState,
@@ -53,14 +50,22 @@ let cloudController = {
   pullNow: async () => null,
   disconnect: () => {}
 };
-let timerTickInterval = null;
-const BASE_DOCUMENT_TITLE = typeof document !== 'undefined' ? document.title : 'GlowBar Tracker';
+let countdownTickInterval = null;
 
 // Trạng thái đang sửa tại chỗ (Inline Edit): { type: 'project'|'subtask', projectId, subId? }
 let editingTarget = null;
 
 // Trạng thái đang kéo thả (Drag & Drop)
 let dragContext = null;
+
+// Ngăn kéo "Đã hoàn thành" đang mở (theo projectId, mặc định thu gọn để gọn mắt)
+const openCompletedDrawers = new Set();
+
+// Từ khóa tìm kiếm nhanh trên thanh chọn dự án
+let projectSearchQuery = '';
+
+// Biểu tượng đang chọn trong form thêm/sửa mốc Đếm Ngược Ngày
+let countdownSelectedEmoji = '🎯';
 
 // Ngăn xếp lưu ảnh chụp trạng thái để hỗ trợ Hoàn Tác (Undo History Stack)
 const undoStack = [];
@@ -108,15 +113,14 @@ export function undoLastAction() {
   const prevState = undoStack.pop();
   const now = Date.now();
   const activeIds = new Set((prevState.projects || []).map((p) => p.id));
-  // Nếu ảnh chụp cũ chứa phiên Focus Timer đã hết giờ → bỏ đi, tránh đồng hồ tự hoàn tất & cộng phút lần nữa
-  const restoredTimer = prevState.activeTimer && getTimerSnapshot(prevState.activeTimer, now).isCompleted
-    ? null
-    : prevState.activeTimer;
+  const activeCdIds = new Set((prevState.countdowns || []).map((c) => c.id));
   const cleanedState = {
     ...prevState,
-    activeTimer: restoredTimer,
+    activeTimer: null,
     deletedProjectIds: (prevState.deletedProjectIds || []).filter((id) => !activeIds.has(id)),
-    projects: (prevState.projects || []).map((p) => ({ ...p, updatedAt: now }))
+    deletedCountdownIds: (prevState.deletedCountdownIds || []).filter((id) => !activeCdIds.has(id)),
+    projects: (prevState.projects || []).map((p) => ({ ...p, updatedAt: now })),
+    countdowns: (prevState.countdowns || []).map((c) => ({ ...c, updatedAt: now }))
   };
   editingTarget = null;
   updateUndoButtonUI();
@@ -362,158 +366,437 @@ function renderStreakAndHeatmap(state) {
 }
 
 /**
- * Render Thẻ Nhật Ký Phiên Tập Trung (Focus Timer Logs hôm nay & 7 ngày qua)
+ * Render Thanh điều hướng chọn nhanh từng dự án riêng lẻ (Single-Project Switcher — Ảnh 3)
  * @param {Object} state
+ * @param {{ focusedProject: Object | null, isFocusMode: boolean }} viewInfo
  */
-function renderTimerLogsSection(state) {
-  const logs = Array.isArray(state.timerLogs) ? state.timerLogs : [];
-  const now = Date.now();
-  const todayKey = formatDateKey(now);
+function renderProjectNavBar(state, viewInfo) {
+  const navPillsEl = document.getElementById('projectNavPills');
+  const toggleBtn = document.getElementById('btnProjectFocusToggle');
+  const bannerEl = document.getElementById('focusModeBanner');
+  const bannerTextEl = document.getElementById('focusModeBannerText');
+  const clearSearchBtn = document.getElementById('btnClearProjectSearch');
 
-  let todayMins = 0;
-  let weekMins = 0;
-  const projectMinutesMap = new Map();
-
-  for (const item of logs) {
-    const mins = Number(item.minutes) || 0;
-    const itemDateKey = formatDateKey(item.completedAt);
-    if (itemDateKey === todayKey) {
-      todayMins += mins;
-    }
-    if (now - Number(item.completedAt) <= 7 * 86400000) {
-      weekMins += mins;
-      const pTitle = item.projectTitle || 'Dự án';
-      projectMinutesMap.set(pTitle, (projectMinutesMap.get(pTitle) || 0) + mins);
-    }
+  if (clearSearchBtn) {
+    clearSearchBtn.hidden = !projectSearchQuery.trim();
   }
 
-  let topProjectTitle = 'Chưa có phiên nào';
-  let topProjectMins = 0;
-  for (const [title, totalM] of projectMinutesMap.entries()) {
-    if (totalM > topProjectMins) {
-      topProjectMins = totalM;
-      topProjectTitle = title;
-    }
-  }
+  const allProjects = Array.isArray(state.projects) ? state.projects : [];
+  const activeProjects = allProjects.filter((p) => !p.archived);
+  const navProjects = state.filterView === 'archived'
+    ? allProjects.filter((p) => p.archived)
+    : [
+        ...activeProjects.filter((p) => p.pinned),
+        ...activeProjects.filter((p) => !p.pinned)
+      ];
 
-  const elToday = document.getElementById('timerLogTodayMins');
-  const elWeek = document.getElementById('timerLogWeekHours');
-  const elTop = document.getElementById('timerLogTopProject');
-  const elList = document.getElementById('timerLogsList');
+  if (navPillsEl) {
+    const allPillHtml = `
+      <button
+        type="button"
+        class="project-nav-pill ${!viewInfo.isFocusMode ? 'project-nav-pill--active' : ''}"
+        role="tab"
+        aria-selected="${!viewInfo.isFocusMode ? 'true' : 'false'}"
+        data-nav-project-id="__all__"
+      >
+        <span>Tất cả</span>
+        <span class="project-nav-pill__pct">${navProjects.length}</span>
+      </button>
+    `;
 
-  if (elToday) elToday.textContent = `${Math.round(todayMins)} phút`;
-  if (elWeek) elWeek.textContent = `${(Math.round((weekMins / 60) * 10) / 10).toFixed(1)}h (${Math.round(weekMins)}p)`;
-  if (elTop) {
-    elTop.innerHTML = topProjectMins > 0
-      ? `🏆 Đầu tư nhiều nhất tuần: <strong>${escapeHtml(topProjectTitle)}</strong> (${Math.round(topProjectMins)}p)`
-      : `🏆 Đầu tư nhiều nhất tuần: <strong>Chưa có dữ liệu</strong>`;
-  }
-
-  if (elList) {
-    if (logs.length === 0) {
-      elList.innerHTML = `<p class="timer-logs-empty">Chưa có phiên Focus Timer nào được ghi nhận.</p>`;
-      return;
-    }
-    elList.innerHTML = logs
-      .slice(0, 6)
-      .map((item) => {
-        const d = new Date(Number(item.completedAt) || now);
-        const timeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} · ${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const projectPillsHtml = navProjects
+      .map((proj) => {
+        const calc = calculateMasterProgress(proj);
+        const dotColor = (!proj.themeColor || proj.themeColor.toLowerCase() === '#b9ff66')
+          ? (proj.mode === 'time_pool' ? '#7c3aed' : '#2563eb')
+          : proj.themeColor;
+        const isFocused = viewInfo.isFocusMode && viewInfo.focusedProject?.id === proj.id;
         return `
-          <div class="timer-log-item">
-            <div class="timer-log-item__info">
-              <strong class="timer-log-item__title">${escapeHtml(item.subTaskTitle)}</strong>
-              <span class="timer-log-item__sub">${escapeHtml(item.projectTitle)} · ${escapeHtml(timeStr)}</span>
-            </div>
-            <span class="timer-log-item__badge">+${escapeHtml(item.minutes)}p</span>
-          </div>
+          <button
+            type="button"
+            class="project-nav-pill ${isFocused ? 'project-nav-pill--active' : ''}"
+            role="tab"
+            aria-selected="${isFocused ? 'true' : 'false'}"
+            data-nav-project-id="${escapeHtml(proj.id)}"
+            title="Chỉ hiển thị riêng dự án: ${escapeHtml(proj.title)}"
+          >
+            <span class="project-nav-pill__dot" style="background:${escapeHtml(dotColor)}"></span>
+            <span>${escapeHtml(proj.title)}</span>
+            <span class="project-nav-pill__pct">${calc.percent.toFixed(0)}%</span>
+          </button>
         `;
       })
       .join('');
+
+    navPillsEl.innerHTML = allPillHtml + projectPillsHtml;
+  }
+
+  if (toggleBtn) {
+    if (viewInfo.isFocusMode) {
+      toggleBtn.textContent = '← Hiện tất cả';
+      toggleBtn.classList.add('project-nav-cta--exit');
+      toggleBtn.title = 'Thoát chế độ xem riêng và hiển thị lại toàn bộ dự án';
+    } else {
+      toggleBtn.textContent = '🎯 Xem 1 dự án';
+      toggleBtn.classList.remove('project-nav-cta--exit');
+      toggleBtn.title = 'Tập trung hiển thị duy nhất 1 dự án ra màn hình';
+    }
+  }
+
+  if (bannerEl && bannerTextEl) {
+    if (viewInfo.isFocusMode && viewInfo.focusedProject) {
+      bannerEl.hidden = false;
+      bannerTextEl.textContent = `🎯 Đang xem riêng dự án: ${viewInfo.focusedProject.title}`;
+    } else {
+      bannerEl.hidden = true;
+    }
   }
 }
 
 /**
- * Cập nhật danh sách chọn Sub-bar trong bộ đếm Focus Timer
+ * Sắp xếp danh sách mốc Đếm Ngược Ngày: Hôm nay & sắp tới (gần nhất trước), đã qua xếp sau
+ * @param {Array} countdowns
+ * @param {number} nowMs
+ * @returns {Array<{ item: Object, info: Object }>}
+ */
+function getSortedCountdowns(countdowns = [], nowMs = Date.now()) {
+  const list = Array.isArray(countdowns) ? countdowns : [];
+  return list
+    .map((item) => ({ item, info: calculateCountdownStatus(item, nowMs) }))
+    .sort((a, b) => {
+      const aPast = a.info.daysRemaining < 0 ? 1 : 0;
+      const bPast = b.info.daysRemaining < 0 ? 1 : 0;
+      if (aPast !== bPast) return aPast - bPast;
+      if (aPast === 0) return a.info.daysRemaining - b.info.daysRemaining;
+      return b.info.daysRemaining - a.info.daysRemaining;
+    });
+}
+
+/**
+ * Cập nhật đồng hồ số ngày & giờ:phút:giây của Mốc Đếm Ngược chính mỗi giây (không render lại DOM danh sách)
+ * @param {Object} [state]
+ */
+function updateCountdownHeroClock(state = appState) {
+  const heroEl = document.getElementById('countdownHeroDisplay');
+  const titleEl = document.getElementById('countdownHeroTitle');
+  const numEl = document.getElementById('countdownHeroNumber');
+  const unitEl = document.getElementById('countdownHeroUnit');
+  const subClockEl = document.getElementById('countdownHeroSubClock');
+  const dateEl = document.getElementById('countdownHeroDate');
+  const progressEl = document.getElementById('countdownHeroProgress');
+  const badgeEl = document.getElementById('countdownStatusBadge');
+
+  if (!heroEl) return;
+
+  const nowMs = Date.now();
+  const sorted = getSortedCountdowns(state.countdowns, nowMs);
+  const activeEntry =
+    sorted.find((e) => e.item.id === state.activeCountdownId) || sorted[0] || null;
+
+  heroEl.classList.remove('countdown-hero--today', 'countdown-hero--past');
+
+  if (!activeEntry) {
+    if (titleEl) titleEl.textContent = '🎯 Đặt mốc thời gian quan trọng';
+    if (numEl) numEl.textContent = '--';
+    if (unitEl) unitEl.textContent = 'NGÀY CÒN LẠI';
+    if (subClockEl) subClockEl.textContent = 'Bấm "+ Thêm mốc mới" bên dưới để bắt đầu đếm ngược';
+    if (dateEl) dateEl.textContent = '📅 Chưa có mốc đích nào';
+    if (progressEl) progressEl.style.width = '0%';
+    if (badgeEl) badgeEl.textContent = 'Chưa có mốc';
+    return;
+  }
+
+  const { item, info } = activeEntry;
+  if (titleEl) titleEl.textContent = `${item.emoji || '🎯'} ${item.title}`;
+  if (dateEl) dateEl.textContent = `📅 Đích đến: ${info.weekdayLabel}, ${info.formattedTargetDate}`;
+  if (progressEl) progressEl.style.width = `${info.progressPercent}%`;
+  if (badgeEl) badgeEl.textContent = info.statusBadge;
+
+  const hh = String(info.hours).padStart(2, '0');
+  const mm = String(info.minutes).padStart(2, '0');
+  const ss = String(info.seconds).padStart(2, '0');
+
+  if (info.status === 'today') {
+    heroEl.classList.add('countdown-hero--today');
+    if (numEl) numEl.textContent = '0';
+    if (unitEl) unitEl.textContent = 'HÔM NAY!';
+    if (subClockEl) subClockEl.textContent = '🔥 Đã đến đúng ngày mục tiêu — Chúc bạn tỏa sáng!';
+  } else if (info.status === 'past') {
+    heroEl.classList.add('countdown-hero--past');
+    if (numEl) numEl.textContent = `${info.absDays}`;
+    if (unitEl) unitEl.textContent = 'NGÀY ĐÃ QUA';
+    if (subClockEl) subClockEl.textContent = `Mốc này đã đi qua ${info.absDays} ngày trước`;
+  } else {
+    if (numEl) numEl.textContent = `${info.daysRemaining}`;
+    if (unitEl) unitEl.textContent = 'NGÀY CÒN LẠI';
+    if (subClockEl) {
+      subClockEl.textContent = info.exactDays > 0
+        ? `Chi tiết: ${info.exactDays} ngày · ${hh}:${mm}:${ss} đến 00:00`
+        : `Chi tiết: ${hh} giờ ${mm} phút ${ss} giây đến 00:00`;
+    }
+  }
+}
+
+/**
+ * Render toàn bộ thẻ Bộ Đếm Ngược Ngày (Hero + Danh sách mốc đã lưu)
  * @param {Object} state
  */
-function renderTimerSubTaskOptions(state) {
-  const selectEl = document.getElementById('timerSubTaskSelect');
-  if (!selectEl) return;
+function renderCountdownDock(state = appState) {
+  updateCountdownHeroClock(state);
 
-  const previousVal = selectEl.value;
-  const activeKey = state.activeTimer
-    ? `${state.activeTimer.projectId}::${state.activeTimer.subTaskId}`
-    : '';
+  const countEl = document.getElementById('countdownTotalCount');
+  const listEl = document.getElementById('countdownList');
+  if (!listEl) return;
 
-  selectEl.innerHTML = '<option value="">-- Chọn công việc cần bấm giờ --</option>';
+  const sorted = getSortedCountdowns(state.countdowns, Date.now());
+  const activeId =
+    (sorted.some((e) => e.item.id === state.activeCountdownId) && state.activeCountdownId) ||
+    sorted[0]?.item.id ||
+    null;
 
-  for (const proj of (state.projects || []).filter((p) => !p.archived)) {
-    const optGroup = document.createElement('optgroup');
-    optGroup.label = `⚡ ${proj.title}`;
+  if (countEl) countEl.textContent = `${sorted.length}`;
 
-    for (const sub of proj.subTasks || []) {
-      const option = document.createElement('option');
-      option.value = `${proj.id}::${sub.id}`;
-      option.textContent = `${sub.title} (${sub.progressPercent}% · ${sub.spentMinutes}p)`;
-      optGroup.appendChild(option);
-    }
-
-    selectEl.appendChild(optGroup);
+  if (sorted.length === 0) {
+    listEl.innerHTML = `<p class="countdown-empty">Chưa có mốc đếm ngược nào. Bấm "+ Thêm mốc mới" để tạo mốc đầu tiên!</p>`;
+    return;
   }
 
-  if (activeKey) {
-    selectEl.value = activeKey;
-  } else if (previousVal && Array.from(selectEl.options).some((o) => o.value === previousVal)) {
-    selectEl.value = previousVal;
-  }
+  listEl.innerHTML = sorted
+    .map(({ item, info }) => {
+      const isActive = item.id === activeId;
+      const badgeClass = info.status === 'past' ? 'countdown-item__badge--past' : '';
+      const shortBadge = info.status === 'today'
+        ? 'Hôm nay'
+        : info.status === 'past'
+          ? `-${info.absDays}d`
+          : `${info.daysRemaining} ngày`;
+
+      return `
+        <div
+          class="countdown-item ${isActive ? 'countdown-item--active' : ''}"
+          data-countdown-action="select"
+          data-countdown-id="${escapeHtml(item.id)}"
+          role="button"
+          tabindex="0"
+          title="Nhấn để phóng to mốc này lên màn hình chính"
+        >
+          <div class="countdown-item__info">
+            <span class="countdown-item__title">${escapeHtml(item.emoji || '🎯')} ${escapeHtml(item.title)}</span>
+            <span class="countdown-item__date">${escapeHtml(info.formattedTargetDate)} · ${escapeHtml(info.weekdayLabel)}</span>
+          </div>
+          <div class="countdown-item__right">
+            <span class="countdown-item__badge ${badgeClass}">${escapeHtml(shortBadge)}</span>
+            <button
+              type="button"
+              class="countdown-item__icon-btn"
+              data-countdown-action="edit"
+              data-countdown-id="${escapeHtml(item.id)}"
+              title="Sửa mốc đếm ngược"
+              aria-label="Sửa mốc đếm ngược"
+            >✏️</button>
+            <button
+              type="button"
+              class="countdown-item__icon-btn"
+              data-countdown-action="delete"
+              data-countdown-id="${escapeHtml(item.id)}"
+              title="Xóa mốc đếm ngược"
+              aria-label="Xóa mốc đếm ngược"
+            >🗑</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
 }
 
 /**
- * Render toàn bộ danh sách Master-bar và Sub-bar (F01–F10 + 11 tính năng mở rộng)
+ * Chuyển sang chế độ chỉ xem riêng 1 dự án (Feature 03)
+ * @param {string | null} projectId
+ */
+export function setFocusedProject(projectId) {
+  const nextId = projectId && projectId !== '__all__' ? projectId : null;
+  editingTarget = null;
+  if (nextId) {
+    projectSearchQuery = '';
+    const searchEl = document.getElementById('projectSearchInput');
+    if (searchEl) searchEl.value = '';
+  }
+  commitState(
+    {
+      ...appState,
+      focusedProjectId: nextId,
+      expandedProjectId: nextId ? nextId : appState.expandedProjectId
+    },
+    { pushCloud: false, recordHistory: false, touchTimestamp: false }
+  );
+}
+
+/**
+ * Render một thẻ đầu việc nhỏ (Sub-bar) — dùng chung cho danh sách đang làm & ngăn kéo Đã hoàn thành
+ * @param {Object} proj
+ * @param {Object} sub
+ * @param {number} subIdx
+ * @returns {string}
+ */
+function renderSubBarCardHtml(proj, sub, subIdx) {
+  const isDone = Number(sub.progressPercent) >= 100;
+  const isEditingSub =
+    editingTarget?.type === 'subtask' &&
+    editingTarget?.projectId === proj.id &&
+    editingTarget?.subId === sub.id;
+
+  if (isEditingSub) {
+    return `
+      <form class="sub-bar sub-bar--editing" data-form="inline-edit-subtask" data-project-id="${escapeHtml(proj.id)}" data-sub-id="${escapeHtml(sub.id)}">
+        <div class="inline-edit-box__row">
+          <div class="inline-edit-box__field inline-edit-box__field--grow">
+            <label>Tên đầu việc (Sub-bar)</label>
+            <input type="text" name="editSubTitle" class="form-input" value="${escapeHtml(sub.title)}" required />
+          </div>
+          <div class="inline-edit-box__field">
+            <label>Trọng số (×)</label>
+            <input type="number" name="editSubWeight" class="form-input" min="0.5" max="100" step="0.5" value="${escapeHtml(sub.weight)}" required />
+          </div>
+          <div class="inline-edit-box__field">
+            <label>Dự kiến (phút)</label>
+            <input type="number" name="editSubEstimated" class="form-input" min="5" max="5000" step="5" value="${escapeHtml(sub.estimatedMinutes)}" required />
+          </div>
+        </div>
+        <div class="inline-edit-box__row">
+          <div class="inline-edit-box__field inline-edit-box__field--grow">
+            <label>📝 Ghi chú nhanh / Đường dẫn tài liệu</label>
+            <input type="text" name="editSubNote" class="form-input" value="${escapeHtml(sub.note || '')}" placeholder="VD: Đọc chương 3 hoặc dán link https://..." />
+          </div>
+        </div>
+        <div class="inline-edit-box__actions">
+          <button type="submit" class="sub-bar__action-btn sub-bar__action-btn--done">✓ Lưu đầu việc</button>
+          <button type="button" class="sub-bar__action-btn" data-action="cancel-inline-edit">✕ Hủy</button>
+        </div>
+      </form>
+    `;
+  }
+
+  const noteBlockHtml = sub.note
+    ? `<div class="sub-bar__note">📝 ${formatSafeNoteHtml(sub.note)}</div>`
+    : '';
+
+  return `
+    <div
+      class="sub-bar ${isDone ? 'sub-bar--done' : ''}"
+      data-subtask-id="${escapeHtml(sub.id)}"
+      data-project-id="${escapeHtml(proj.id)}"
+      data-sub-index="${subIdx}"
+      draggable="true"
+    >
+      <div class="sub-bar__header">
+        <div class="sub-bar__title-wrap">
+          <span class="drag-handle" title="Giữ và kéo để đổi thứ tự đầu việc">⠿</span>
+          <span
+            class="sub-bar__title"
+            data-dblclick-edit="subtask"
+            data-project-id="${escapeHtml(proj.id)}"
+            data-sub-id="${escapeHtml(sub.id)}"
+            title="Nhấp đúp để sửa nhanh tên, trọng số, ghi chú"
+          >${escapeHtml(sub.title)}</span>
+          <span
+            class="sub-bar__meta-tag"
+            data-dblclick-edit="subtask"
+            data-project-id="${escapeHtml(proj.id)}"
+            data-sub-id="${escapeHtml(sub.id)}"
+          >Trọng số: ×${escapeHtml(sub.weight)}</span>
+          <span
+            class="sub-bar__meta-tag"
+            data-dblclick-edit="subtask"
+            data-project-id="${escapeHtml(proj.id)}"
+            data-sub-id="${escapeHtml(sub.id)}"
+          >${escapeHtml(sub.spentMinutes)}/${escapeHtml(sub.estimatedMinutes)} phút</span>
+        </div>
+        <span class="sub-bar__percent">${escapeHtml(sub.progressPercent.toFixed(1))}%</span>
+      </div>
+
+      <div class="sub-bar__track">
+        <div class="sub-bar__fill" style="width: ${escapeHtml(sub.progressPercent)}%"></div>
+      </div>
+
+      ${noteBlockHtml}
+
+      <div class="sub-bar__actions">
+        <div class="sub-bar__quick-btns">
+          ${!isDone ? `
+            <button type="button" class="sub-bar__action-btn" data-action="quick-add" data-project-id="${escapeHtml(proj.id)}" data-sub-id="${escapeHtml(sub.id)}" data-delta="10">
+              +10%
+            </button>
+            <button type="button" class="sub-bar__action-btn" data-action="quick-add" data-project-id="${escapeHtml(proj.id)}" data-sub-id="${escapeHtml(sub.id)}" data-delta="25">
+              +25%
+            </button>
+            <button type="button" class="sub-bar__action-btn sub-bar__action-btn--done" data-action="quick-add" data-project-id="${escapeHtml(proj.id)}" data-sub-id="${escapeHtml(sub.id)}" data-delta="100">
+              ✓ Hoàn thành
+            </button>
+          ` : ''}
+          ${sub.progressPercent > 0 ? `
+            <button type="button" class="sub-bar__action-btn sub-bar__action-btn--minus" data-action="quick-add" data-project-id="${escapeHtml(proj.id)}" data-sub-id="${escapeHtml(sub.id)}" data-delta="-10" title="${isDone ? 'Giảm -10% để đưa đầu việc quay lại danh sách đang làm' : 'Giảm -10% nếu lỡ bấm nhầm'}">
+              ${isDone ? '↩ -10% (Mở lại)' : '-10%'}
+            </button>
+          ` : ''}
+        </div>
+
+        <div class="sub-bar__quick-btns">
+          <button type="button" class="sub-bar__action-btn" data-action="move-subtask" data-project-id="${escapeHtml(proj.id)}" data-sub-index="${subIdx}" data-dir="-1" title="Đưa lên trên">↑</button>
+          <button type="button" class="sub-bar__action-btn" data-action="move-subtask" data-project-id="${escapeHtml(proj.id)}" data-sub-index="${subIdx}" data-dir="1" title="Đưa xuống dưới">↓</button>
+          <button type="button" class="sub-bar__action-btn" data-action="start-edit-subtask" data-project-id="${escapeHtml(proj.id)}" data-sub-id="${escapeHtml(sub.id)}" title="Sửa tên, trọng số, phút &amp; ghi chú">
+            ✏️ Sửa
+          </button>
+          <button type="button" class="sub-bar__action-btn" data-action="delete-subtask" data-project-id="${escapeHtml(proj.id)}" data-sub-id="${escapeHtml(sub.id)}" title="Xóa việc nhỏ">
+            🗑
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+/**
+ * Render toàn bộ danh sách Master-bar và Sub-bar (F01–F12 + Ngăn kéo hoàn thành + Xem 1 dự án + Đếm ngược ngày)
  * @param {Object} state
  */
 export function renderDashboard(state = appState) {
   renderKpiSummary(state);
   renderFilterTabs(state);
   renderStreakAndHeatmap(state);
-  renderTimerLogsSection(state);
-  renderTimerSubTaskOptions(state);
+  renderCountdownDock(state);
 
   const container = document.getElementById('projectsContainer');
-  if (!container) return;
-
   const allProjects = Array.isArray(state.projects) ? state.projects : [];
   const currentFilter = state.filterView || 'active';
 
-  let filteredProjects = [];
-  if (currentFilter === 'pinned') {
-    filteredProjects = allProjects.filter((p) => p.pinned && !p.archived);
-  } else if (currentFilter === 'archived') {
-    filteredProjects = allProjects.filter((p) => p.archived);
-  } else {
-    // Chế độ 'active': Đưa các dự án đã Ghim (pinned) lên đầu trang, giữ nguyên thứ tự tương đối
-    const pinnedList = allProjects.filter((p) => !p.archived && p.pinned);
-    const unpinnedList = allProjects.filter((p) => !p.archived && !p.pinned);
-    filteredProjects = [...pinnedList, ...unpinnedList];
-  }
+  const viewInfo = filterVisibleProjects(allProjects, {
+    filterView: currentFilter,
+    focusedProjectId: state.focusedProjectId || null,
+    searchQuery: projectSearchQuery
+  });
+
+  renderProjectNavBar(state, viewInfo);
+
+  if (!container) return;
+
+  const filteredProjects = viewInfo.items;
 
   if (filteredProjects.length === 0) {
-    const emptyMsg = currentFilter === 'archived'
-      ? 'Ngăn Lưu trữ (Archive) đang trống. Bạn có thể cất các dự án đã đạt 100% vào đây để gọn không gian!'
-      : currentFilter === 'pinned'
-        ? 'Chưa có dự án nào được ghim. Hãy bấm nút 📌 Ghim trên thẻ dự án (tối đa 3 dự án trọng tâm).'
-        : 'Chưa có thanh dự án nào đang chạy. Hãy bấm "+ Tạo Dự Án Mới" để bắt đầu!';
+    const emptyMsg = projectSearchQuery.trim()
+      ? `Không tìm thấy dự án hoặc đầu việc nào khớp với "${projectSearchQuery.trim()}".`
+      : currentFilter === 'archived'
+        ? 'Ngăn Lưu trữ (Archive) đang trống. Bạn có thể cất các dự án đã đạt 100% vào đây để gọn không gian!'
+        : currentFilter === 'pinned'
+          ? 'Chưa có dự án nào được ghim. Hãy bấm nút 📌 Ghim trên thẻ dự án (tối đa 3 dự án trọng tâm).'
+          : 'Chưa có thanh dự án nào đang chạy. Hãy bấm "+ Tạo Dự Án Mới" để bắt đầu!';
     container.innerHTML = `
       <div class="kpi-card" style="text-align:center; padding:32px;">
         <p style="color:var(--text-secondary); margin-bottom:8px;">${escapeHtml(emptyMsg)}</p>
       </div>
     `;
-    renderTimerDisplay();
     return;
   }
 
-  const activeTimerSubId = state.activeTimer?.subTaskId || null;
   const nowMs = Date.now();
 
   container.innerHTML = filteredProjects
@@ -523,7 +806,8 @@ export function renderDashboard(state = appState) {
         ? (proj.mode === 'time_pool' ? '#7c3aed' : '#2563eb')
         : proj.themeColor;
       const glow = computeGlowStyle(calc.percent, effectiveColor);
-      const isExpanded = state.expandedProjectId === proj.id;
+      const isFocusedThis = viewInfo.isFocusMode && viewInfo.focusedProject?.id === proj.id;
+      const isExpanded = isFocusedThis || state.expandedProjectId === proj.id;
       const isEditingProj = editingTarget?.type === 'project' && editingTarget?.projectId === proj.id;
 
       // Cảnh báo đóng băng (>= 3 ngày không có tiến độ) & Dự báo đích (ETA)
@@ -609,126 +893,52 @@ export function renderDashboard(state = appState) {
         `
         : '';
 
-      const subBarsHtml = (proj.subTasks || [])
-        .map((sub, subIdx) => {
-          const isDone = Number(sub.progressPercent) >= 100;
-          const isTimerActive = activeTimerSubId === sub.id;
-          const isEditingSub =
-            editingTarget?.type === 'subtask' &&
-            editingTarget?.projectId === proj.id &&
-            editingTarget?.subId === sub.id;
+      // Tách đầu việc Đang/Sắp làm và ngăn kéo Đã hoàn thành (Feature 01)
+      const { active: activeEntries, completed: completedEntries } = splitSubTasksByCompletion(proj.subTasks || []);
 
-          if (isEditingSub) {
-            return `
-              <form class="sub-bar sub-bar--editing" data-form="inline-edit-subtask" data-project-id="${escapeHtml(proj.id)}" data-sub-id="${escapeHtml(sub.id)}">
-                <div class="inline-edit-box__row">
-                  <div class="inline-edit-box__field inline-edit-box__field--grow">
-                    <label>Tên đầu việc (Sub-bar)</label>
-                    <input type="text" name="editSubTitle" class="form-input" value="${escapeHtml(sub.title)}" required />
-                  </div>
-                  <div class="inline-edit-box__field">
-                    <label>Trọng số (×)</label>
-                    <input type="number" name="editSubWeight" class="form-input" min="0.5" max="100" step="0.5" value="${escapeHtml(sub.weight)}" required />
-                  </div>
-                  <div class="inline-edit-box__field">
-                    <label>Dự kiến (phút)</label>
-                    <input type="number" name="editSubEstimated" class="form-input" min="5" max="5000" step="5" value="${escapeHtml(sub.estimatedMinutes)}" required />
-                  </div>
-                </div>
-                <div class="inline-edit-box__row">
-                  <div class="inline-edit-box__field inline-edit-box__field--grow">
-                    <label>📝 Ghi chú nhanh / Đường dẫn tài liệu</label>
-                    <input type="text" name="editSubNote" class="form-input" value="${escapeHtml(sub.note || '')}" placeholder="VD: Đọc chương 3 hoặc dán link https://..." />
-                  </div>
-                </div>
-                <div class="inline-edit-box__actions">
-                  <button type="submit" class="sub-bar__action-btn sub-bar__action-btn--done">✓ Lưu đầu việc</button>
-                  <button type="button" class="sub-bar__action-btn" data-action="cancel-inline-edit">✕ Hủy</button>
-                </div>
-              </form>
-            `;
-          }
+      const activeBarsHtml = activeEntries.length > 0
+        ? activeEntries.map(({ subTask, originalIndex }) => renderSubBarCardHtml(proj, subTask, originalIndex)).join('')
+        : completedEntries.length > 0
+          ? `<div class="active-tasks-empty">🎉 Tuyệt vời! Tất cả ${completedEntries.length} đầu việc hiện tại đều đã hoàn thành và được cất gọn trong ngăn kéo bên dưới.</div>`
+          : '<p style="color:var(--text-muted); font-size:0.84rem;">Chưa có đầu việc nhỏ nào. Hãy thêm đầu việc bên dưới.</p>';
 
-          const noteBlockHtml = sub.note
-            ? `<div class="sub-bar__note">📝 ${formatSafeNoteHtml(sub.note)}</div>`
-            : '';
+      let completedDrawerHtml = '';
+      if (completedEntries.length > 0) {
+        const isDrawerOpen = openCompletedDrawers.has(proj.id);
+        const totalCompletedMins = Math.round(
+          completedEntries.reduce((acc, item) => acc + (Number(item.subTask.spentMinutes) || 0), 0) * 10
+        ) / 10;
+        const completedCardsHtml = completedEntries
+          .map(({ subTask, originalIndex }) => renderSubBarCardHtml(proj, subTask, originalIndex))
+          .join('');
 
-          return `
-            <div
-              class="sub-bar ${isDone ? 'sub-bar--done' : ''} ${isTimerActive ? 'sub-bar--active-timer' : ''}"
-              data-subtask-id="${escapeHtml(sub.id)}"
+        completedDrawerHtml = `
+          <div class="completed-drawer ${isDrawerOpen ? 'completed-drawer--open' : ''}" data-completed-drawer="${escapeHtml(proj.id)}">
+            <button
+              type="button"
+              class="completed-drawer__toggle"
+              data-action="toggle-completed-drawer"
               data-project-id="${escapeHtml(proj.id)}"
-              data-sub-index="${subIdx}"
-              draggable="true"
+              aria-expanded="${isDrawerOpen ? 'true' : 'false'}"
             >
-              <div class="sub-bar__header">
-                <div class="sub-bar__title-wrap">
-                  <span class="drag-handle" title="Giữ và kéo để đổi thứ tự đầu việc">⠿</span>
-                  <span
-                    class="sub-bar__title"
-                    data-dblclick-edit="subtask"
-                    data-project-id="${escapeHtml(proj.id)}"
-                    data-sub-id="${escapeHtml(sub.id)}"
-                    title="Nhấp đúp để sửa nhanh tên, trọng số, ghi chú"
-                  >${escapeHtml(sub.title)}</span>
-                  <span
-                    class="sub-bar__meta-tag"
-                    data-dblclick-edit="subtask"
-                    data-project-id="${escapeHtml(proj.id)}"
-                    data-sub-id="${escapeHtml(sub.id)}"
-                  >Trọng số: ×${escapeHtml(sub.weight)}</span>
-                  <span
-                    class="sub-bar__meta-tag"
-                    data-dblclick-edit="subtask"
-                    data-project-id="${escapeHtml(proj.id)}"
-                    data-sub-id="${escapeHtml(sub.id)}"
-                  >${escapeHtml(sub.spentMinutes)}/${escapeHtml(sub.estimatedMinutes)} phút</span>
-                </div>
-                <span class="sub-bar__percent">${escapeHtml(sub.progressPercent.toFixed(1))}%</span>
-              </div>
-
-              <div class="sub-bar__track">
-                <div class="sub-bar__fill" style="width: ${escapeHtml(sub.progressPercent)}%"></div>
-              </div>
-
-              ${noteBlockHtml}
-
-              <div class="sub-bar__actions">
-                <div class="sub-bar__quick-btns">
-                  <button type="button" class="sub-bar__action-btn" data-action="quick-add" data-project-id="${escapeHtml(proj.id)}" data-sub-id="${escapeHtml(sub.id)}" data-delta="10">
-                    +10%
-                  </button>
-                  <button type="button" class="sub-bar__action-btn" data-action="quick-add" data-project-id="${escapeHtml(proj.id)}" data-sub-id="${escapeHtml(sub.id)}" data-delta="25">
-                    +25%
-                  </button>
-                  <button type="button" class="sub-bar__action-btn sub-bar__action-btn--done" data-action="quick-add" data-project-id="${escapeHtml(proj.id)}" data-sub-id="${escapeHtml(sub.id)}" data-delta="100">
-                    ✓ Hoàn thành
-                  </button>
-                  ${sub.progressPercent > 0 ? `
-                    <button type="button" class="sub-bar__action-btn sub-bar__action-btn--minus" data-action="quick-add" data-project-id="${escapeHtml(proj.id)}" data-sub-id="${escapeHtml(sub.id)}" data-delta="-10" title="Giảm -10% nếu lỡ bấm nhầm">
-                      -10%
-                    </button>
-                  ` : ''}
-                </div>
-
-                <div class="sub-bar__quick-btns">
-                  <button type="button" class="sub-bar__action-btn" data-action="move-subtask" data-project-id="${escapeHtml(proj.id)}" data-sub-index="${subIdx}" data-dir="-1" title="Đưa lên trên">↑</button>
-                  <button type="button" class="sub-bar__action-btn" data-action="move-subtask" data-project-id="${escapeHtml(proj.id)}" data-sub-index="${subIdx}" data-dir="1" title="Đưa xuống dưới">↓</button>
-                  <button type="button" class="sub-bar__action-btn" data-action="start-edit-subtask" data-project-id="${escapeHtml(proj.id)}" data-sub-id="${escapeHtml(sub.id)}" title="Sửa tên, trọng số, phút &amp; ghi chú">
-                    ✏️ Sửa
-                  </button>
-                  <button type="button" class="sub-bar__action-btn sub-bar__action-btn--timer" data-action="focus-subtask" data-project-id="${escapeHtml(proj.id)}" data-sub-id="${escapeHtml(sub.id)}">
-                    ⏱ Hẹn giờ
-                  </button>
-                  <button type="button" class="sub-bar__action-btn" data-action="delete-subtask" data-project-id="${escapeHtml(proj.id)}" data-sub-id="${escapeHtml(sub.id)}" title="Xóa việc nhỏ">
-                    🗑
-                  </button>
+              <span class="completed-drawer__left">
+                <span class="completed-drawer__check" aria-hidden="true">✓</span>
+                <span>Đã hoàn thành</span>
+                <span class="completed-drawer__count">${completedEntries.length}/${(proj.subTasks || []).length}</span>
+                <span class="completed-drawer__meta">· ${escapeHtml(totalCompletedMins)} phút</span>
+              </span>
+              <span class="completed-drawer__chevron" aria-hidden="true">▾</span>
+            </button>
+            <div class="completed-drawer__body">
+              <div class="completed-drawer__inner">
+                <div class="completed-drawer__list">
+                  ${completedCardsHtml}
                 </div>
               </div>
             </div>
-          `;
-        })
-        .join('');
+          </div>
+        `;
+      }
 
       return `
         <article
@@ -801,9 +1011,18 @@ export function renderDashboard(state = appState) {
           <div class="accordion-drawer">
             <div class="accordion-drawer__inner">
               <div class="subbars-container">
-                <!-- Thanh công cụ quản lý nhanh dự án (Ghim, Nhân bản, Sắp xếp, Lưu trữ, Xóa) -->
+                <!-- Thanh công cụ quản lý nhanh dự án (Xem riêng, Ghim, Nhân bản, Sắp xếp, Lưu trữ, Xóa) -->
                 <div class="project-quick-toolbar">
                   <div class="project-quick-toolbar__left">
+                    <button
+                      type="button"
+                      class="sub-bar__action-btn ${isFocusedThis ? 'sub-bar__action-btn--done' : 'sub-bar__action-btn--timer'}"
+                      data-action="focus-single-project"
+                      data-project-id="${escapeHtml(proj.id)}"
+                      title="${isFocusedThis ? 'Thoát chế độ xem riêng và hiện tất cả dự án' : 'Chỉ hiển thị riêng dự án này lên màn hình'}"
+                    >
+                      ${isFocusedThis ? '← Hiện tất cả' : '👁 Chỉ xem dự án này'}
+                    </button>
                     <button type="button" class="sub-bar__action-btn" data-action="toggle-pin" data-project-id="${escapeHtml(proj.id)}">
                       ${proj.pinned ? '📌 Bỏ ghim' : '📌 Ghim đầu trang'}
                     </button>
@@ -823,7 +1042,8 @@ export function renderDashboard(state = appState) {
                   </div>
                 </div>
 
-                ${subBarsHtml || '<p style="color:var(--text-muted); font-size:0.84rem;">Chưa có đầu việc nhỏ nào. Hãy thêm đầu việc bên dưới.</p>'}
+                ${activeBarsHtml}
+                ${completedDrawerHtml}
 
                 <form class="add-subtask-form" data-form="add-subtask" data-project-id="${escapeHtml(proj.id)}">
                   <input type="text" name="subTitle" class="form-input" placeholder="Thêm đầu việc nhỏ mới (Sub-bar)..." required />
@@ -839,205 +1059,6 @@ export function renderDashboard(state = appState) {
       `;
     })
     .join('');
-
-  renderTimerDisplay();
-}
-
-/**
- * Cập nhật đồng hồ đếm ngược Focus Timer mỗi giây dựa trên Timestamp (C03, F08, F09)
- */
-function renderTimerDisplay() {
-  const clockEl = document.getElementById('timerClockText');
-  const labelEl = document.getElementById('timerTargetLabel');
-  const barEl = document.getElementById('timerProgressBar');
-  const badgeEl = document.getElementById('timerStateBadge');
-  const btnStartPause = document.getElementById('btnTimerStartPause');
-  const ringEl = document.getElementById('timerDisplayRing');
-  const customInput = document.getElementById('timerCustomMinutes');
-
-  const timer = appState.activeTimer;
-  if (!timer) {
-    const mins = Number(customInput?.value) || 25;
-    if (clockEl) clockEl.textContent = `${String(mins).padStart(2, '0')}:00`;
-    if (labelEl) labelEl.textContent = 'Chọn một đầu việc bên dưới để bắt đầu';
-    if (barEl) barEl.style.width = '0%';
-    if (badgeEl) badgeEl.textContent = 'Sẵn sàng';
-    if (btnStartPause) btnStartPause.textContent = '▶ Bắt Đầu Tập Trung';
-    ringEl?.classList.remove('timer-display--running');
-    updateDocumentTitle(null);
-    return;
-  }
-
-  const snapshot = getTimerSnapshot(timer, Date.now());
-  const proj = appState.projects.find((p) => p.id === timer.projectId);
-  const sub = proj?.subTasks.find((s) => s.id === timer.subTaskId);
-
-  if (clockEl) clockEl.textContent = snapshot.formattedTime;
-  if (labelEl) {
-    labelEl.textContent = sub
-      ? `${proj.title} › ${sub.title}`
-      : 'Đang chạy phiên tập trung';
-  }
-  if (barEl) barEl.style.width = `${Math.round(snapshot.progressRatio * 100)}%`;
-
-  if (snapshot.isCompleted) {
-    updateDocumentTitle(null);
-    completeActiveTimerSession(timer.durationMinutes, { natural: true });
-    return;
-  }
-  updateDocumentTitle(snapshot, timer.status);
-
-  if (timer.status === 'running') {
-    if (badgeEl) badgeEl.textContent = 'Đang tập trung...';
-    if (btnStartPause) btnStartPause.textContent = '⏸ Tạm Dừng';
-    ringEl?.classList.add('timer-display--running');
-  } else {
-    if (badgeEl) badgeEl.textContent = 'Đang tạm dừng';
-    if (btnStartPause) btnStartPause.textContent = '▶ Tiếp Tục';
-    ringEl?.classList.remove('timer-display--running');
-  }
-}
-
-/**
- * Hoàn thành phiên Focus Timer, ghi vào Nhật ký giờ, cập nhật Chuỗi giữ lửa & nhích thanh bar (F09, AC04)
- * - Bấm "Hoàn tất" giữa chừng: chỉ cộng số phút THỰC TẾ đã trôi qua (không cộng nguyên thời lượng phiên).
- * - Hết giờ tự nhiên: cộng đủ thời lượng phiên và phát chuông / thông báo.
- * - Mã nhật ký cố định theo phiên để khi 2 thiết bị cùng hoàn tất 1 phiên, đồng bộ không bị cộng đôi.
- * @param {number} [overrideMinutes]
- * @param {{ natural?: boolean }} [options]
- */
-function completeActiveTimerSession(overrideMinutes, { natural = false } = {}) {
-  const timer = appState.activeTimer;
-  const selectEl = document.getElementById('timerSubTaskSelect');
-  const customInput = document.getElementById('timerCustomMinutes');
-  const nowMs = Date.now();
-
-  let targetProjectId = timer?.projectId;
-  let targetSubTaskId = timer?.subTaskId;
-
-  let rawMinutes;
-  if (overrideMinutes !== undefined) {
-    rawMinutes = Number(overrideMinutes);
-  } else if (timer) {
-    rawMinutes = getTimerSnapshot(timer, nowMs).elapsedMinutes;
-  } else {
-    rawMinutes = Number(customInput?.value) || 25;
-  }
-  const minutesToCredit = Math.max(1, Math.round((Number(rawMinutes) || 0) * 10) / 10);
-
-  if ((!targetProjectId || !targetSubTaskId) && selectEl?.value) {
-    const [pId, sId] = selectEl.value.split('::');
-    targetProjectId = pId;
-    targetSubTaskId = sId;
-  }
-
-  if (!targetProjectId || !targetSubTaskId) {
-    showToast('⚠ Vui lòng chọn một đầu việc (Sub-bar) trước!');
-    return;
-  }
-
-  const targetProj = appState.projects.find((p) => p.id === targetProjectId);
-  const targetSub = targetProj?.subTasks.find((s) => s.id === targetSubTaskId);
-
-  // Đầu việc đã bị xóa trong lúc đang bấm giờ → hủy phiên, không ghi nhận ảo
-  if (!targetSub) {
-    commitState({ ...appState, activeTimer: null }, { recordHistory: false });
-    showToast('⚠ Đầu việc đang bấm giờ không còn tồn tại, đã hủy phiên.');
-    return;
-  }
-
-  const nextProjects = appState.projects.map((proj) => {
-    if (proj.id !== targetProjectId) return proj;
-    return applyTimerMinutes(proj, targetSubTaskId, minutesToCredit, nowMs);
-  });
-
-  const newLogEntry = {
-    id: timer ? `tlog_${timer.startedAtMs}_${timer.subTaskId}` : generateId('tlog'),
-    projectId: targetProjectId,
-    projectTitle: targetProj?.title || 'Dự án',
-    subTaskId: targetSubTaskId,
-    subTaskTitle: targetSub?.title || 'Công việc',
-    minutes: minutesToCredit,
-    completedAt: nowMs
-  };
-
-  const nextActivityLog = recordDailyActivity(appState.activityLog, minutesToCredit, nowMs);
-  const nextTimerLogs = [
-    newLogEntry,
-    ...(appState.timerLogs || []).filter((l) => l.id !== newLogEntry.id)
-  ].slice(0, 150);
-
-  commitState({
-    ...appState,
-    expandedProjectId: targetProjectId,
-    activeTimer: null,
-    activityLog: nextActivityLog,
-    timerLogs: nextTimerLogs,
-    projects: nextProjects
-  });
-
-  if (natural) {
-    notifyTimerFinished(targetSub.title, minutesToCredit);
-  }
-  showToast(`⚡ Đã cộng +${minutesToCredit} phút vào Nhật ký giờ & Chuỗi giữ lửa!`, { showUndo: true });
-}
-
-/**
- * Báo hiệu kết thúc phiên tập trung: chuông ngắn (Web Audio), rung (điện thoại) và thông báo hệ thống
- * Hoạt động cả khi tab đang ở nền nếu người dùng đã cấp quyền Thông báo.
- * @param {string} subTitle
- * @param {number} minutes
- */
-function notifyTimerFinished(subTitle, minutes) {
-  try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (AudioCtx) {
-      const ctx = new AudioCtx();
-      [0, 0.28, 0.56].forEach((offset) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.value = 880;
-        gain.gain.setValueAtTime(0.0001, ctx.currentTime + offset);
-        gain.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + offset + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + offset + 0.22);
-        osc.connect(gain).connect(ctx.destination);
-        osc.start(ctx.currentTime + offset);
-        osc.stop(ctx.currentTime + offset + 0.24);
-      });
-      setTimeout(() => ctx.close?.(), 1200);
-    }
-  } catch {
-    // Trình duyệt chặn âm thanh khi chưa có tương tác — bỏ qua an toàn
-  }
-
-  navigator.vibrate?.([200, 100, 200]);
-
-  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-    try {
-      new Notification('⚡ Hết phiên tập trung!', {
-        body: `${subTitle} · +${minutes} phút đã được cộng vào thanh bar.`,
-        tag: 'glowbar-timer'
-      });
-    } catch {
-      // Một số trình duyệt di động chỉ cho phép thông báo qua Service Worker — bỏ qua
-    }
-  }
-}
-
-/**
- * Cập nhật tiêu đề tab trình duyệt theo đồng hồ đếm ngược để theo dõi khi đang ở tab khác
- * @param {Object|null} snapshot
- * @param {string} [status]
- */
-function updateDocumentTitle(snapshot, status) {
-  if (typeof document === 'undefined') return;
-  if (!snapshot) {
-    document.title = BASE_DOCUMENT_TITLE;
-    return;
-  }
-  const icon = status === 'paused' ? '⏸' : '⏱';
-  document.title = `${icon} ${snapshot.formattedTime} · GlowBar`;
 }
 
 /**
@@ -1057,6 +1078,53 @@ function bindEvents() {
     );
   });
 
+  // Thanh điều hướng chọn nhanh từng dự án riêng lẻ (Feature 03 — Ảnh 3)
+  document.getElementById('projectNavPills')?.addEventListener('click', (e) => {
+    const pill = e.target.closest('[data-nav-project-id]');
+    if (!pill) return;
+    const targetId = pill.dataset.navProjectId;
+    setFocusedProject(targetId === '__all__' ? null : targetId);
+  });
+
+  document.getElementById('btnProjectFocusToggle')?.addEventListener('click', () => {
+    if (appState.focusedProjectId) {
+      setFocusedProject(null);
+      return;
+    }
+    const candidates = (appState.projects || []).filter((p) => !p.archived);
+    const pick =
+      candidates.find((p) => p.id === appState.expandedProjectId) ||
+      candidates.find((p) => p.pinned) ||
+      candidates[0] ||
+      appState.projects?.[0];
+    if (pick) {
+      setFocusedProject(pick.id);
+      showToast(`🎯 Đang chỉ hiển thị dự án "${pick.title}"`);
+    }
+  });
+
+  document.getElementById('btnExitFocusMode')?.addEventListener('click', () => {
+    setFocusedProject(null);
+  });
+
+  const searchInputEl = document.getElementById('projectSearchInput');
+  searchInputEl?.addEventListener('input', (e) => {
+    projectSearchQuery = e.target.value || '';
+    if (projectSearchQuery.trim() && appState.focusedProjectId) {
+      appState = saveLocalState({ ...appState, focusedProjectId: null });
+    }
+    renderDashboard(appState);
+  });
+
+  document.getElementById('btnClearProjectSearch')?.addEventListener('click', () => {
+    projectSearchQuery = '';
+    if (searchInputEl) {
+      searchInputEl.value = '';
+      searchInputEl.focus();
+    }
+    renderDashboard(appState);
+  });
+
   // Thanh lọc dự án (Đang chạy / Đã ghim / Lưu trữ)
   document.getElementById('projectFilterBar')?.addEventListener('click', (e) => {
     const tabBtn = e.target.closest('[data-filter]');
@@ -1064,16 +1132,9 @@ function bindEvents() {
     const filterView = tabBtn.dataset.filter;
     editingTarget = null;
     commitState(
-      { ...appState, filterView },
+      { ...appState, filterView, focusedProjectId: null },
       { pushCloud: false, recordHistory: false, touchTimestamp: false }
     );
-  });
-
-  // Nút xóa lịch sử Nhật ký giờ
-  document.getElementById('btnClearTimerLogs')?.addEventListener('click', () => {
-    if (!appState.timerLogs || appState.timerLogs.length === 0) return;
-    commitState({ ...appState, timerLogs: [] });
-    showToast('🗑 Đã xóa danh sách Nhật ký phiên tập trung.', { showUndo: true });
   });
 
   // Nút Hoàn tác trên thanh Top-bar
@@ -1134,6 +1195,27 @@ function bindEvents() {
     // Ngăn sự kiện nổi bọt lên thanh Master-bar khi bấm nút bên trong
     e.stopPropagation();
 
+    if (action === 'toggle-completed-drawer') {
+      const drawerEl = actionBtn.closest('.completed-drawer');
+      const isOpenNow = openCompletedDrawers.has(projectId);
+      if (isOpenNow) {
+        openCompletedDrawers.delete(projectId);
+        drawerEl?.classList.remove('completed-drawer--open');
+        actionBtn.setAttribute('aria-expanded', 'false');
+      } else {
+        openCompletedDrawers.add(projectId);
+        drawerEl?.classList.add('completed-drawer--open');
+        actionBtn.setAttribute('aria-expanded', 'true');
+      }
+      return;
+    }
+
+    if (action === 'focus-single-project') {
+      const nextFocusId = appState.focusedProjectId === projectId ? null : projectId;
+      setFocusedProject(nextFocusId);
+      return;
+    }
+
     if (action === 'quick-add') {
       const delta = Number(actionBtn.dataset.delta);
       const nowMs = Date.now();
@@ -1144,6 +1226,8 @@ function bindEvents() {
       const nextProjects = appState.projects.map((p) =>
         p.id === projectId ? applyQuickAction(p, subId, delta, nowMs) : p
       );
+      const updatedSub = nextProjects.find((p) => p.id === projectId)?.subTasks.find((s) => s.id === subId);
+      const newPct = updatedSub?.progressPercent || 0;
 
       // Nếu là thao tác tăng tiến độ thực sự -> ghi nhận vào Chuỗi giữ lửa & Heatmap
       let nextActivityLog = appState.activityLog;
@@ -1159,8 +1243,15 @@ function bindEvents() {
         activityLog: nextActivityLog,
         projects: nextProjects
       });
-      const signText = delta > 0 ? `+${delta}%` : `${delta}%`;
-      showToast(`✨ Đã cập nhật ${signText} tiến độ!`, { showUndo: true });
+
+      if (oldPct < 100 && newPct >= 100) {
+        showToast(`🎉 Đã hoàn thành "${targetSub?.title}" và cất gọn vào ngăn kéo Đã hoàn thành!`, { showUndo: true });
+      } else if (oldPct >= 100 && newPct < 100) {
+        showToast(`↩ Đã đưa "${targetSub?.title}" quay lại danh sách đang làm!`, { showUndo: true });
+      } else {
+        const signText = delta > 0 ? `+${delta}%` : `${delta}%`;
+        showToast(`✨ Đã cập nhật ${signText} tiến độ!`, { showUndo: true });
+      }
     } else if (action === 'start-edit-project') {
       editingTarget = { type: 'project', projectId };
       renderDashboard(appState);
@@ -1189,7 +1280,11 @@ function bindEvents() {
       const nextProjects = appState.projects.map((p) =>
         p.id === projectId ? toggleArchiveProject(p) : p
       );
-      commitState({ ...appState, projects: nextProjects });
+      commitState({
+        ...appState,
+        focusedProjectId: appState.focusedProjectId === projectId ? null : appState.focusedProjectId,
+        projects: nextProjects
+      });
       showToast(
         !target.archived
           ? '📦 Đã cất dự án vào ngăn Lưu trữ (Archive)!'
@@ -1206,6 +1301,7 @@ function bindEvents() {
       commitState({
         ...appState,
         expandedProjectId: cloned.id,
+        focusedProjectId: appState.focusedProjectId ? cloned.id : null,
         projects: nextProjects
       });
       showToast(`📋 Đã nhân bản mẫu "${cloned.title}"!`, { showUndo: true });
@@ -1220,18 +1316,21 @@ function bindEvents() {
     } else if (action === 'move-subtask') {
       const subIdx = Number(actionBtn.dataset.subIndex);
       const dir = Number(actionBtn.dataset.dir) || 0;
-      const targetIdx = subIdx + dir;
+      const targetProj = appState.projects.find((p) => p.id === projectId);
+      if (!targetProj || !Array.isArray(targetProj.subTasks) || !targetProj.subTasks[subIdx]) return;
+      const currentIsDone = Number(targetProj.subTasks[subIdx].progressPercent) >= 100;
+      // Tìm phần tử liền kề cùng nhóm (đang làm hoặc đã hoàn thành) để đổi chỗ luôn thấy ngay trên giao diện
+      let targetIdx = subIdx + dir;
+      while (targetIdx >= 0 && targetIdx < targetProj.subTasks.length) {
+        const candidateDone = Number(targetProj.subTasks[targetIdx].progressPercent) >= 100;
+        if (candidateDone === currentIsDone) break;
+        targetIdx += dir;
+      }
+      if (targetIdx < 0 || targetIdx >= targetProj.subTasks.length) return;
       const nextProjects = appState.projects.map((p) =>
         p.id === projectId ? reorderSubTasks(p, subIdx, targetIdx) : p
       );
       commitState({ ...appState, projects: nextProjects });
-    } else if (action === 'focus-subtask') {
-      const selectEl = document.getElementById('timerSubTaskSelect');
-      if (selectEl) {
-        selectEl.value = `${projectId}::${subId}`;
-        selectEl.focus();
-      }
-      showToast('⏱ Đã nạp đầu việc vào trạm Focus Timer!');
     } else if (action === 'delete-subtask') {
       const nextProjects = appState.projects.map((p) => {
         if (p.id !== projectId) return p;
@@ -1249,6 +1348,7 @@ function bindEvents() {
       commitState({
         ...appState,
         deletedProjectIds: nextDeletedIds,
+        focusedProjectId: appState.focusedProjectId === projectId ? null : appState.focusedProjectId,
         expandedProjectId: nextProjects[0]?.id || null,
         projects: nextProjects
       });
@@ -1487,6 +1587,7 @@ function bindEvents() {
     commitState({
       ...appState,
       filterView: 'active',
+      focusedProjectId: appState.focusedProjectId ? newProj.id : null,
       expandedProjectId: newProj.id,
       projects: [newProj, ...appState.projects]
     });
@@ -1518,69 +1619,172 @@ function bindEvents() {
     );
   });
 
-  // Các nút Preset thời lượng Focus Timer (15p / 25p / 45p / 60p)
-  document.querySelectorAll('.preset-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('preset-btn--active'));
-      btn.classList.add('preset-btn--active');
-      const mins = Number(btn.dataset.minutes) || 25;
-      const customInput = document.getElementById('timerCustomMinutes');
-      if (customInput) customInput.value = `${mins}`;
-      if (!appState.activeTimer) {
-        renderTimerDisplay();
-      }
-    });
-  });
+  // ==================== BỘ ĐẾM NGƯỢC NGÀY (DAY COUNTDOWN DOCK — FEATURE 02) ====================
+  const formCountdownEl = document.getElementById('formCountdown');
+  const toggleCountdownBtn = document.getElementById('btnToggleCountdownForm');
+  const inputCdEditId = document.getElementById('countdownEditId');
+  const inputCdTitle = document.getElementById('inputCountdownTitle');
+  const inputCdDate = document.getElementById('inputCountdownDate');
 
-  // Nút Bắt đầu / Tạm dừng / Tiếp tục Focus Timer (F08)
-  document.getElementById('btnTimerStartPause')?.addEventListener('click', () => {
-    const current = appState.activeTimer;
-    if (!current) {
-      const selectEl = document.getElementById('timerSubTaskSelect');
-      if (!selectEl?.value) {
-        showToast('⚠ Hãy chọn một đầu việc (Sub-bar) trước khi bấm giờ!');
-        return;
-      }
-      const [projectId, subTaskId] = selectEl.value.split('::');
-      const durationMinutes = Number(document.getElementById('timerCustomMinutes')?.value) || 25;
-      const timerState = createTimerState({
-        projectId,
-        subTaskId,
-        durationMinutes,
-        nowMs: Date.now()
-      });
-      commitState({ ...appState, activeTimer: timerState }, { recordHistory: false });
-      showToast(`▶ Bắt đầu phiên tập trung ${durationMinutes} phút!`);
-      // Xin quyền thông báo hệ thống (chỉ hỏi 1 lần, trong lúc có thao tác của người dùng)
-      if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-        Notification.requestPermission().catch(() => {});
-      }
-    } else if (current.status === 'running') {
-      const paused = pauseTimer(current, Date.now());
-      commitState({ ...appState, activeTimer: paused }, { recordHistory: false });
-      showToast('⏸ Đã tạm dừng đồng hồ tập trung.');
+  const syncCountdownEmojiUI = (emoji) => {
+    countdownSelectedEmoji = emoji || '🎯';
+    document.querySelectorAll('.countdown-emoji-btn').forEach((b) => {
+      b.classList.toggle('countdown-emoji-btn--active', b.dataset.emoji === countdownSelectedEmoji);
+    });
+  };
+
+  const openCountdownForm = (editItem = null) => {
+    if (!formCountdownEl) return;
+    formCountdownEl.hidden = false;
+    if (toggleCountdownBtn) {
+      toggleCountdownBtn.textContent = '✕ Đóng form';
+      toggleCountdownBtn.setAttribute('aria-expanded', 'true');
+    }
+    if (editItem) {
+      if (inputCdEditId) inputCdEditId.value = editItem.id;
+      if (inputCdTitle) inputCdTitle.value = editItem.title || '';
+      if (inputCdDate) inputCdDate.value = editItem.targetDate || formatDateKey(Date.now() + 30 * 86400000);
+      syncCountdownEmojiUI(editItem.emoji || '🎯');
     } else {
-      const resumed = resumeTimer(current, Date.now());
-      commitState({ ...appState, activeTimer: resumed }, { recordHistory: false });
-      showToast('▶ Tiếp tục phiên tập trung!');
+      if (inputCdEditId) inputCdEditId.value = '';
+      if (inputCdTitle) inputCdTitle.value = '';
+      if (inputCdDate) inputCdDate.value = formatDateKey(Date.now() + 30 * 86400000);
+      syncCountdownEmojiUI('🎯');
+    }
+    inputCdTitle?.focus();
+  };
+
+  const closeCountdownForm = () => {
+    if (!formCountdownEl) return;
+    formCountdownEl.hidden = true;
+    if (inputCdEditId) inputCdEditId.value = '';
+    if (toggleCountdownBtn) {
+      toggleCountdownBtn.textContent = '+ Thêm mốc mới';
+      toggleCountdownBtn.setAttribute('aria-expanded', 'false');
+    }
+  };
+
+  toggleCountdownBtn?.addEventListener('click', () => {
+    if (!formCountdownEl) return;
+    if (formCountdownEl.hidden) {
+      openCountdownForm(null);
+    } else {
+      closeCountdownForm();
     }
   });
 
-  // Nút Hoàn tất phiên ngay & Nhích thanh bar (F09)
-  document.getElementById('btnTimerCompleteNow')?.addEventListener('click', () => {
-    completeActiveTimerSession();
+  document.getElementById('btnCancelCountdownForm')?.addEventListener('click', () => {
+    closeCountdownForm();
   });
 
-  // Nút Tua nhanh +5 phút (Test nhanh hiệu ứng nhích thanh bar)
-  document.getElementById('btnTimerFastForward')?.addEventListener('click', () => {
-    completeActiveTimerSession(5);
+  // Chọn nhanh mốc ngày (+7 / +30 / +90 / +365 ngày)
+  document.querySelectorAll('.countdown-preset-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const days = Number(btn.dataset.days) || 30;
+      if (inputCdDate) {
+        inputCdDate.value = formatDateKey(Date.now() + days * 86400000);
+      }
+      document.querySelectorAll('.countdown-preset-btn').forEach((b) => b.classList.remove('preset-btn--active'));
+      btn.classList.add('preset-btn--active');
+    });
   });
 
-  // Nút Hủy phiên đếm giờ
-  document.getElementById('btnTimerReset')?.addEventListener('click', () => {
-    if (!appState.activeTimer) return;
-    commitState({ ...appState, activeTimer: null }, { recordHistory: false });
-    showToast('✕ Đã hủy phiên đếm giờ hiện tại.');
+  // Chọn biểu tượng sự kiện
+  document.querySelectorAll('.countdown-emoji-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      syncCountdownEmojiUI(btn.dataset.emoji || '🎯');
+    });
+  });
+
+  // Lưu (Thêm mới hoặc Cập nhật) Mốc Đếm Ngược Ngày
+  formCountdownEl?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const title = String(inputCdTitle?.value || '').trim();
+    const targetDate = String(inputCdDate?.value || '').trim();
+    const editId = String(inputCdEditId?.value || '').trim();
+    if (!title || !/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+      showToast('⚠ Vui lòng nhập tên sự kiện và chọn ngày đích hợp lệ!');
+      return;
+    }
+
+    const nowMs = Date.now();
+    const currentList = Array.isArray(appState.countdowns) ? appState.countdowns : [];
+    let nextList;
+    let activeId;
+
+    if (editId && currentList.some((c) => c.id === editId)) {
+      nextList = currentList.map((c) =>
+        c.id === editId
+          ? createCountdown({
+              ...c,
+              title,
+              targetDate,
+              emoji: countdownSelectedEmoji,
+              updatedAt: nowMs
+            })
+          : c
+      );
+      activeId = editId;
+      showToast(`✏️ Đã cập nhật mốc "${title}"!`, { showUndo: true });
+    } else {
+      const newCd = createCountdown({
+        title,
+        targetDate,
+        emoji: countdownSelectedEmoji,
+        createdAt: nowMs,
+        updatedAt: nowMs
+      });
+      nextList = [newCd, ...currentList];
+      activeId = newCd.id;
+      showToast(`⏳ Đã thêm mốc đếm ngược "${newCd.title}"!`, { showUndo: true });
+    }
+
+    commitState({
+      ...appState,
+      activeCountdownId: activeId,
+      countdowns: nextList
+    });
+    closeCountdownForm();
+  });
+
+  // Tương tác trên danh sách các mốc Đếm Ngược Ngày (Chọn phóng to / Sửa / Xóa)
+  document.getElementById('countdownList')?.addEventListener('click', (e) => {
+    const actionTarget = e.target.closest('[data-countdown-action]');
+    if (!actionTarget) return;
+    const cdAction = actionTarget.dataset.countdownAction;
+    const cdId = actionTarget.dataset.countdownId;
+    if (!cdId) return;
+
+    if (cdAction === 'edit') {
+      e.stopPropagation();
+      const target = (appState.countdowns || []).find((c) => c.id === cdId);
+      if (target) openCountdownForm(target);
+      return;
+    }
+
+    if (cdAction === 'delete') {
+      e.stopPropagation();
+      const nextCountdowns = (appState.countdowns || []).filter((c) => c.id !== cdId);
+      const nextDeletedCdIds = Array.from(new Set([...(appState.deletedCountdownIds || []), cdId]));
+      const nextActiveId = appState.activeCountdownId === cdId
+        ? (nextCountdowns[0]?.id || null)
+        : appState.activeCountdownId;
+      commitState({
+        ...appState,
+        activeCountdownId: nextActiveId,
+        deletedCountdownIds: nextDeletedCdIds,
+        countdowns: nextCountdowns
+      });
+      showToast('🗑 Đã xóa mốc đếm ngược.', { showUndo: true });
+      return;
+    }
+
+    if (cdAction === 'select') {
+      commitState(
+        { ...appState, activeCountdownId: cdId },
+        { pushCloud: false, recordHistory: false, touchTimestamp: false }
+      );
+    }
   });
 
   // Modal Đồng bộ đám mây Firebase Firestore (F11)
@@ -1718,9 +1922,9 @@ function computeStateSignature(state) {
   return JSON.stringify([
     (state?.projects || []).map((p) => [p.id, p.updatedAt, p.pinned, p.archived]),
     state?.deletedProjectIds || [],
-    (state?.timerLogs || []).map((l) => l.id),
-    state?.activityLog || {},
-    state?.activeTimer ? [state.activeTimer.startedAtMs, state.activeTimer.status, state.activeTimer.endTimeMs] : null
+    (state?.countdowns || []).map((c) => [c.id, c.updatedAt, c.targetDate, c.title, c.emoji]),
+    state?.deletedCountdownIds || [],
+    state?.activityLog || {}
   ]);
 }
 
@@ -1772,10 +1976,10 @@ export function initApp() {
   bindEvents();
   connectCloudIfConfigured();
 
-  if (timerTickInterval) clearInterval(timerTickInterval);
-  timerTickInterval = setInterval(() => {
-    if (appState.activeTimer && appState.activeTimer.status === 'running') {
-      renderTimerDisplay();
+  if (countdownTickInterval) clearInterval(countdownTickInterval);
+  countdownTickInterval = setInterval(() => {
+    if (Array.isArray(appState.countdowns) && appState.countdowns.length > 0) {
+      updateCountdownHeroClock(appState);
     }
   }, 1000);
 

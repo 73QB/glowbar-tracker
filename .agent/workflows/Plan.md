@@ -147,3 +147,9 @@
 - [x] **T8.1 — Rà soát toàn dự án: gia cố Focus Timer, đồng bộ đa thiết bị & báo hiệu hết phiên**
   - *Phục vụ:* F08, F09, F11, E06, E07, AC04, AC08   ·   *File tác động:* `src/ui/app.js` (M09), `src/services/sync.js` (M08), `sw.js` (M02), `tests/sync.test.js`
   - *Ghi chú nghiệm thu:* Sửa 6 lỗi (cộng phút sai khi Hoàn tất giữa chừng, Undo cộng đôi, timer hồi sinh khi merge, cộng đôi nhật ký đa thiết bị, ghi phút cho việc đã xóa, render/toast thừa khi đồng bộ) · Thêm chuông + rung + thông báo hết phiên, đếm ngược trên tiêu đề tab · Test: 17/17 PASS (thêm 2 test E06/E07).
+
+## Giai đoạn 9: Tối Ưu Không Gian Tập Trung & Bộ Đếm Ngược Ngày
+
+- [x] **T9.1 — Ngăn kéo Task Hoàn Thành, Trạm Đếm Ngược Ngày & Chế Độ Xem Riêng 1 Dự Án**
+  - *Phục vụ:* Trải nghiệm quản lý gọn gàng & tập trung   ·   *File tác động:* `index.html` (M01), `sw.js` (M02), `src/styles/main.css` (M03), `src/core/models.js` (M04), `src/core/calculator.js` (M05), `src/services/sync.js` (M08), `src/ui/app.js` (M09), `tests/calculator.test.js`, `tests/sync.test.js`
+  - *Ghi chú nghiệm thu:* Tách task `100%` vào ngăn kéo thu gọn có mũi tên đóng/mở; thay Focus Timer bằng Trạm Đếm Ngược Ngày đa mốc có đồng bộ Firestore; thêm thanh điều hướng ngang chọn nhanh & chỉ hiển thị riêng 1 dự án · Test: 21/21 PASS + smoke test 0 lỗi JS.

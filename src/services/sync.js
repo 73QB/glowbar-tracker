@@ -3,11 +3,12 @@
  * Phục vụ: F11, IN04, OUT04, C01, C05, E07, AC08, D04, R102
  */
 
-import { createProject, formatDateKey, generateId } from '../core/models.js';
+import { createProject, createCountdown, formatDateKey, generateId } from '../core/models.js';
 
 export const STORAGE_KEY = 'glowbar_tracker_state_v1';
 export const CLOUD_CONFIG_KEY = 'glowbar_cloud_config_v1';
 export const SEED_PROJECT_IDS = ['proj_seed_fixed', 'proj_seed_pool'];
+export const SEED_COUNTDOWN_IDS = ['cd_seed_goal'];
 
 /**
  * Tạo dữ liệu mẫu mặc định khi người dùng mở ứng dụng lần đầu
@@ -21,6 +22,7 @@ export function createDefaultSeedState() {
   const todayKey = formatDateKey(now);
   const yesterdayKey = formatDateKey(now - 86400000);
   const twoDaysAgoKey = formatDateKey(now - 2 * 86400000);
+  const target30DaysKey = formatDateKey(now + 30 * 86400000);
 
   return {
     version: 1,
@@ -28,8 +30,21 @@ export function createDefaultSeedState() {
     theme: 'positivus',
     filterView: 'active',
     expandedProjectId: 'proj_seed_fixed',
+    focusedProjectId: null,
     activeTimer: null,
+    activeCountdownId: 'cd_seed_goal',
     deletedProjectIds: [],
+    deletedCountdownIds: [],
+    countdowns: [
+      createCountdown({
+        id: 'cd_seed_goal',
+        title: 'Chặng nước rút 30 ngày',
+        targetDate: target30DaysKey,
+        emoji: '🎯',
+        createdAt: now - 3 * 86400000,
+        updatedAt: seedTimestamp
+      })
+    ],
     activityLog: {
       [twoDaysAgoKey]: { count: 2, minutes: 45 },
       [yesterdayKey]: { count: 3, minutes: 60 },
@@ -202,16 +217,33 @@ export function normalizeAppState(rawState) {
       ).slice(-200)
     : [];
 
+  const deletedCountdownIds = Array.isArray(rawState.deletedCountdownIds)
+    ? Array.from(
+        new Set(rawState.deletedCountdownIds.filter((id) => typeof id === 'string' && id.trim()))
+      ).slice(-200)
+    : [];
+
+  const countdowns = Array.isArray(rawState.countdowns)
+    ? rawState.countdowns
+        .filter((item) => item && typeof item === 'object')
+        .slice(0, 50)
+        .map((item) => createCountdown(item))
+    : [];
+
   return {
     version: 1,
     updatedAt: Number.isFinite(Number(rawState.updatedAt)) ? Number(rawState.updatedAt) : Date.now(),
     theme,
     filterView,
     expandedProjectId: typeof rawState.expandedProjectId === 'string' ? rawState.expandedProjectId : null,
+    focusedProjectId: typeof rawState.focusedProjectId === 'string' ? rawState.focusedProjectId : null,
     activeTimer: rawState.activeTimer && typeof rawState.activeTimer === 'object'
       ? { ...rawState.activeTimer }
       : null,
+    activeCountdownId: typeof rawState.activeCountdownId === 'string' ? rawState.activeCountdownId : null,
     deletedProjectIds,
+    deletedCountdownIds,
+    countdowns,
     activityLog,
     timerLogs,
     projects: rawState.projects.map((p) => createProject(p))
@@ -382,18 +414,70 @@ export function mergeRemoteState(localState, remoteState) {
     .sort((a, b) => Number(b.completedAt) - Number(a.completedAt))
     .slice(0, 150);
 
+  // Hợp nhất danh sách mốc Đếm Ngược Ngày (Union + Tombstones)
+  const deletedCdSet = new Set([
+    ...(localNorm.deletedCountdownIds || []),
+    ...(remoteNorm.deletedCountdownIds || [])
+  ]);
+  const seedCdSet = new Set(SEED_COUNTDOWN_IDS);
+  const localCdIds = new Set((localNorm.countdowns || []).map((c) => c.id));
+  const remoteCdIds = new Set((remoteNorm.countdowns || []).map((c) => c.id));
+  const localHasCustomCd = (localNorm.countdowns || []).some((c) => !seedCdSet.has(c.id));
+  const remoteHasCustomCd = (remoteNorm.countdowns || []).some((c) => !seedCdSet.has(c.id));
+  for (const seedCdId of seedCdSet) {
+    const delLocal = !localCdIds.has(seedCdId) && (localHasCustomCd || Number(localNorm.updatedAt) > 1000);
+    const delRemote = !remoteCdIds.has(seedCdId) && (remoteHasCustomCd || Number(remoteNorm.updatedAt) > 1000);
+    if (delLocal || delRemote) {
+      deletedCdSet.add(seedCdId);
+    }
+  }
+
+  const cdPrimary = isRemoteNewerGlobal ? (remoteNorm.countdowns || []) : (localNorm.countdowns || []);
+  const cdSecondary = isRemoteNewerGlobal ? (localNorm.countdowns || []) : (remoteNorm.countdowns || []);
+  const cdSecondaryMap = new Map(cdSecondary.map((c) => [c.id, c]));
+  const seenCdIds = new Set();
+  const mergedCountdowns = [];
+
+  for (const cd of cdPrimary) {
+    if (!cd || !cd.id || deletedCdSet.has(cd.id) || seenCdIds.has(cd.id)) continue;
+    seenCdIds.add(cd.id);
+    const other = cdSecondaryMap.get(cd.id);
+    if (!other) {
+      mergedCountdowns.push(createCountdown(cd));
+    } else {
+      mergedCountdowns.push(
+        Number(other.updatedAt) > Number(cd.updatedAt) ? createCountdown(other) : createCountdown(cd)
+      );
+    }
+  }
+  for (const cd of cdSecondary) {
+    if (!cd || !cd.id || deletedCdSet.has(cd.id) || seenCdIds.has(cd.id)) continue;
+    seenCdIds.add(cd.id);
+    mergedCountdowns.push(createCountdown(cd));
+  }
+
+  const validCdIds = new Set(mergedCountdowns.map((c) => c.id));
+  const resolvedActiveCdId =
+    (localNorm.activeCountdownId && validCdIds.has(localNorm.activeCountdownId) && localNorm.activeCountdownId) ||
+    (remoteNorm.activeCountdownId && validCdIds.has(remoteNorm.activeCountdownId) && remoteNorm.activeCountdownId) ||
+    (mergedCountdowns[0]?.id || null);
+
   return {
     version: 1,
     updatedAt: Math.max(localNorm.updatedAt, remoteNorm.updatedAt),
     theme: localNorm.theme || remoteNorm.theme || 'positivus',
     filterView: localNorm.filterView || 'active',
     expandedProjectId: localNorm.expandedProjectId ?? remoteNorm.expandedProjectId,
+    focusedProjectId: localNorm.focusedProjectId ?? null,
     // Thiết bị vừa thao tác gần nhất quyết định trạng thái Timer (kể cả null = đã hoàn tất/hủy),
     // tránh trường hợp phiên đã kết thúc trên máy A bị "hồi sinh" trên máy B.
     activeTimer: isRemoteNewerGlobal
       ? (remoteNorm.activeTimer ?? null)
       : localNorm.activeTimer,
+    activeCountdownId: resolvedActiveCdId,
     deletedProjectIds: Array.from(deletedSet).slice(-200),
+    deletedCountdownIds: Array.from(deletedCdSet).slice(-200),
+    countdowns: mergedCountdowns,
     activityLog: mergedActivityLog,
     timerLogs: mergedTimerLogs,
     projects: mergedProjects
@@ -426,6 +510,21 @@ export function hasUnpushedLocalChanges(remoteState, mergedState) {
   const remoteDeletedSet = new Set(remoteNorm.deletedProjectIds || []);
   for (const delId of mergedNorm.deletedProjectIds || []) {
     if (!remoteDeletedSet.has(delId)) return true;
+  }
+
+  // Kiểm tra thay đổi ở danh sách mốc Đếm Ngược Ngày
+  if ((mergedNorm.countdowns || []).length !== (remoteNorm.countdowns || []).length) {
+    return true;
+  }
+  const remoteCdMap = new Map((remoteNorm.countdowns || []).map((c) => [c.id, c]));
+  for (const cd of mergedNorm.countdowns || []) {
+    const rCd = remoteCdMap.get(cd.id);
+    if (!rCd) return true;
+    if (Number(cd.updatedAt) > Number(rCd.updatedAt)) return true;
+  }
+  const remoteDelCdSet = new Set(remoteNorm.deletedCountdownIds || []);
+  for (const delId of mergedNorm.deletedCountdownIds || []) {
+    if (!remoteDelCdSet.has(delId)) return true;
   }
 
   return false;
