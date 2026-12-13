@@ -71,12 +71,12 @@
 
 | Mục | Giá trị |
 |---|---|
-| **Phiên bản hiện tại** | `V2.4` (Ngăn kéo Đầu việc Đã Hoàn Thành, Bộ Đếm Ngược Ngày thay Focus Timer & Thanh Chuyển Đổi Xem Riêng 1 Dự Án) |
-| **Task vừa hoàn thành** | `T9.1 — Ngăn kéo Task hoàn thành, Bộ Đếm Ngược Ngày (Day Countdown) & Chế độ Xem Riêng 1 Dự Án` |
+| **Phiên bản hiện tại** | `V2.4.1` (Phân loại lỗi Firestore `permission-denied`, sửa tái sử dụng App trùng `syncKey` & tích hợp hộp sao chép Rules vĩnh viễn) |
+| **Task vừa hoàn thành** | `Xử lý lỗi Firestore "Missing or insufficient permissions" (hết hạn Test Mode 30 ngày)` |
 | **Task kế tiếp** | Hệ thống đang vận hành hoàn thiện ở trạng thái tốt nhất |
-| **Tình trạng build / test** | ✅ **21/21 Test Cases PASS** (V8 Chromium Headless) + smoke test `index.html` 0 lỗi JS |
+| **Tình trạng build / test** | ✅ **22/22 Test Cases PASS** (V8 Chromium Headless) + smoke test `index.html` 0 lỗi JS |
 | **Triển khai trực tuyến** | GitHub Pages: `https://73qb.github.io/glowbar-tracker/` · Firestore Cloud Sync: `Spark Plan` active |
-| **Cập nhật lần cuối** | `2026-11-28` |
+| **Cập nhật lần cuối** | `2026-12-13` |
 
 ## B2. Kiến thức kỹ thuật cốt lõi đang áp dụng
 
@@ -119,6 +119,7 @@
 - **L04 — Bẫy Focus Timer khi có Undo & nhiều thiết bị:** (1) Ảnh chụp Undo có thể chứa phiên timer đã hết giờ → khi khôi phục phải bỏ `activeTimer` đó, nếu không đồng hồ tự hoàn tất và cộng phút lần nữa. (2) `activeTimer = null` là dữ liệu hợp lệ khi merge — không dùng `??` để rơi về timer cục bộ. (3) Mã nhật ký phiên phải cố định theo phiên (`tlog_<startedAtMs>_<subTaskId>`) để 2 máy cùng hoàn tất không cộng đôi. (4) Nút "Hoàn tất" giữa chừng chỉ cộng số phút thực tế đã trôi qua.
 - **L05 — Không render lại khi dữ liệu đám mây không đổi:** `onRemoteUpdate` so sánh `computeStateSignature` trước/sau merge; chỉ render & hiện toast khi có thay đổi thật, tránh xóa chữ người dùng đang gõ dở trong form sửa tại chỗ.
 - **L06 — Tránh lệch múi giờ UTC khi đếm ngược ngày (`calculator.js`):** Chuỗi từ `<input type="date">` (`YYYY-MM-DD`) nếu truyền trực tiếp vào `new Date('YYYY-MM-DD')` sẽ parse theo `00:00 UTC` gây sai 1 ngày ở Việt Nam (`UTC+7`). Luôn tách `[y, m, d]` và tạo `new Date(y, m - 1, d, 0, 0, 0, 0)` theo giờ địa phương.
+- **L07 — Firebase Firestore Test Mode hết hạn sau đúng 30 ngày (`permission-denied`):** Chế độ Test Mode mặc định của Firebase tạo rule `request.time < timestamp.date(...)` chỉ có hiệu lực 30 ngày (tạo 07/11/2026 → hết hạn 07/12/2026), gây lỗi `"Missing or insufficient permissions."`. Phải cập nhật Security Rules vĩnh viễn trên Firebase Console (`allow list, delete: if false; allow get: if syncKey.size() >= 4; allow create, update: if syncKey.size() >= 4 && request.resource.data.projects is list;`). Trong `sync.js`, tên Firebase App phải gắn kèm cả `projectId` + `syncKey` để tránh dùng lại app cũ khi đổi cấu hình.
 
 ## B5. Lịch sử phiên bản & Mốc khôi phục (V..)
 
@@ -159,3 +160,9 @@
 - **Đạt được:** (1) Ngăn kéo thu gọn mặc định cho đầu việc đạt `100%` bên trong từng dự án (mở/thu gọn mượt 60fps bằng mũi tên `▾`, hiển thị số lượng hoàn tất & tổng phút, giữ đầu việc đang/sắp làm gọn gàng, hỗ trợ `-10% (Mở lại)` để kéo việc trở lại danh sách đang làm). (2) Thay thế Focus Timer trên cột phải bằng Trạm Đếm Ngược Ngày (`#countdownDock`) hỗ trợ quản lý nhiều mốc thời gian, đếm số ngày lớn `tabular-nums`, chi tiết `giờ:phút:giây` live mỗi giây, chọn nhanh `+7/+30/+90/+365 ngày`, biểu tượng sự kiện và đồng bộ đa thiết bị qua Firestore (`countdowns` + `deletedCountdownIds`). (3) Thanh điều hướng chọn nhanh dự án (phong cách thanh ngang tìm kiếm + nút pill từng dự án + nút `🎯 Xem 1 dự án` / `← Hiện tất cả`) và nút `👁 Chỉ xem dự án này` ngay trên thẻ dự án.
 - **File thay đổi:** `index.html`, `src/styles/main.css`, `src/core/models.js`, `src/core/calculator.js`, `src/services/sync.js`, `src/ui/app.js`, `sw.js` (`v7`), `tests/calculator.test.js`, `tests/sync.test.js`.
 - **Kết quả kiểm thử:** **21/21 PASS** trên V8 Chromium Headless + smoke test `index.html` (0 lỗi JS).
+- **Điểm khôi phục:** Commit Git `157fc15` trên nhánh `main`.
+
+### V2.4.1 — Xử Lý Lỗi Quyền Firestore (Hết Hạn Test Mode 30 Ngày) & Chống Tái Sử Dụng App Cũ · `2026-12-13`
+- **Đạt được:** Thêm hàm `classifyCloudError` phân loại lỗi `permission-denied` / lỗi mạng gọn gàng trên thanh Top-bar; sửa tên khởi tạo Firebase App kèm `projectId` tránh giữ cấu hình cũ khi người dùng đổi Project ID; tích hợp sẵn hộp hướng dẫn & nút `📋 Sao chép Rules` + link mở thẳng Firebase Console Rules bên trong hộp thoại Đồng bộ Đám mây.
+- **File thay đổi:** `src/services/sync.js`, `src/ui/app.js`, `index.html`, `src/styles/main.css`, `sw.js` (`v8`), `tests/sync.test.js`.
+- **Kết quả kiểm thử:** **22/22 PASS** + smoke test `index.html` (0 lỗi JS).

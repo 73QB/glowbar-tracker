@@ -7,7 +7,8 @@ import { describe, it, assert } from './test-harness.js';
 import {
   saveLocalState,
   loadLocalState,
-  mergeRemoteState
+  mergeRemoteState,
+  classifyCloudError
 } from '../src/services/sync.js';
 
 function createMemoryStorage() {
@@ -138,6 +139,18 @@ describe('M08 · sync.js — Lưu trữ Offline-first & Hợp nhất dữ liệu
     assert.ok(cdIds.includes('cd3'), 'Hợp nhất mốc mới cd3 từ đám mây');
     assert.ok(!cdIds.includes('cd2'), 'Xóa mốc cd2 theo deletedCountdownIds');
     assert.equal(merged.countdowns.find((c) => c.id === 'cd1').title, 'Thi HSK1 (Sửa trên PC)');
+  });
+
+  it('[E07] Phân loại đúng lỗi Firestore permission-denied (hết hạn Test Mode) và lỗi mạng', () => {
+    const permByMsg = classifyCloudError({ message: 'Missing or insufficient permissions.' }, 'pull');
+    assert.equal(permByMsg.code, 'permission-denied');
+    assert.ok(permByMsg.message.includes('Firestore'));
+
+    const permByCode = classifyCloudError({ code: 'permission-denied', message: 'Denied' }, 'push');
+    assert.equal(permByCode.code, 'permission-denied');
+
+    const netErr = classifyCloudError({ code: 'unavailable', message: 'Client is offline' }, 'push');
+    assert.equal(netErr.code, 'network');
   });
 });
 

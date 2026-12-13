@@ -1231,6 +1231,66 @@ body {
   flex-wrap: wrap;
 }
 
+.cloud-rules-help {
+  border: 1.5px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-gray);
+  padding: 10px 14px;
+  font-size: 0.84rem;
+}
+
+.cloud-rules-help--alert {
+  background: #fff1f2;
+  border-color: #e11d48;
+  box-shadow: 0px 3px 0px #e11d48;
+}
+
+.cloud-rules-help__summary {
+  font-weight: 700;
+  cursor: pointer;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.cloud-rules-help--alert .cloud-rules-help__summary {
+  color: #be123c;
+}
+
+.cloud-rules-help__body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.cloud-rules-help__code {
+  background: #191a23;
+  color: #b9ff66;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  line-height: 1.45;
+  padding: 12px;
+  border-radius: 10px;
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  user-select: all;
+}
+
+.cloud-rules-help__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cloud-rules-help__actions a {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
 /* ==================== TOAST ==================== */
 .toast-container {
   position: fixed;
@@ -2486,6 +2546,20 @@ html[data-theme="oled_dark"] .completed-drawer__chevron {
 html[data-theme="oled_dark"] .completed-drawer--open .completed-drawer__chevron {
   background: var(--color-lime);
   color: #05060b;
+}
+
+html[data-theme="oled_dark"] .cloud-rules-help {
+  background: #0f1420;
+  border-color: #334155;
+}
+
+html[data-theme="oled_dark"] .cloud-rules-help--alert {
+  background: #2c1219;
+  border-color: #fb7185;
+}
+
+html[data-theme="oled_dark"] .cloud-rules-help--alert .cloud-rules-help__summary {
+  color: #fda4af;
 }
 
 /* ==================== RESPONSIVE MOBILE & TABLET (F04, C04) ==================== */

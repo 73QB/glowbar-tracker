@@ -67,6 +67,9 @@ let projectSearchQuery = '';
 // Biểu tượng đang chọn trong form thêm/sửa mốc Đếm Ngược Ngày
 let countdownSelectedEmoji = '🎯';
 
+// Ghi nhận mã lỗi đồng bộ đám mây gần nhất (VD: 'permission-denied' khi Firestore hết hạn Test Mode)
+let lastCloudErrorCode = null;
+
 // Ngăn xếp lưu ảnh chụp trạng thái để hỗ trợ Hoàn Tác (Undo History Stack)
 const undoStack = [];
 const MAX_UNDO_DEPTH = 30;
@@ -1800,7 +1803,36 @@ function bindEvents() {
       if (apiKeyEl) apiKeyEl.value = saved.apiKey || '';
       if (appIdEl) appIdEl.value = saved.appId || '';
     }
+    const rulesLinkEl = document.getElementById('linkFirebaseRules');
+    if (rulesLinkEl) {
+      const pid = saved?.projectId ? encodeURIComponent(saved.projectId.trim()) : '';
+      rulesLinkEl.href = pid
+        ? `https://console.firebase.google.com/project/${pid}/firestore/rules`
+        : 'https://console.firebase.google.com/';
+    }
+    const rulesHelpEl = document.getElementById('cloudRulesHelp');
+    if (rulesHelpEl && lastCloudErrorCode === 'permission-denied') {
+      rulesHelpEl.open = true;
+    }
     document.getElementById('modalCloudSync')?.showModal?.();
+  });
+
+  // Nút Sao chép nhanh Firestore Security Rules
+  document.getElementById('btnCopyFirestoreRules')?.addEventListener('click', async () => {
+    const codeText = document.getElementById('firestoreRulesSnippet')?.textContent || '';
+    if (!codeText) return;
+    try {
+      await navigator.clipboard.writeText(codeText);
+      showToast('📋 Đã sao chép Firestore Rules! Hãy dán vào Firebase Console → Rules → Publish.');
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = codeText;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      showToast('📋 Đã sao chép Firestore Rules!');
+    }
   });
 
   document.getElementById('formCloudSync')?.addEventListener('submit', async (e) => {
@@ -1836,12 +1868,19 @@ function bindEvents() {
     if (remoteData === null) {
       await cloudController.pushState(appState);
       showToast('☁️ Đã đẩy dữ liệu hiện tại lên kênh đám mây!');
+      document.getElementById('modalCloudSync')?.close?.();
     } else if (remoteData === undefined) {
-      showToast('⚠ Không kết nối được đám mây. Kiểm tra mạng rồi thử lại.');
+      if (lastCloudErrorCode === 'permission-denied') {
+        const rulesHelpEl = document.getElementById('cloudRulesHelp');
+        if (rulesHelpEl) rulesHelpEl.open = true;
+        showToast('🔒 Firestore đang chặn quyền (hết hạn Test Mode 30 ngày). Xem hướng dẫn dán Rules ngay bên trên!');
+      } else {
+        showToast('⚠ Không kết nối được đám mây. Kiểm tra mạng rồi thử lại.');
+      }
     } else {
       showToast('✅ Đồng bộ xong — dữ liệu các thiết bị đã khớp.');
+      document.getElementById('modalCloudSync')?.close?.();
     }
-    document.getElementById('modalCloudSync')?.close?.();
   });
 
   // Tự động kéo dữ liệu mới từ Firestore khi người dùng mở lại tab trên điện thoại / máy tính hoặc khi có mạng lại
@@ -1905,11 +1944,21 @@ function bindEvents() {
   });
 }
 
-function updateSyncStatusUI({ state, message }) {
+function updateSyncStatusUI({ state, message, code = null }) {
+  lastCloudErrorCode = state === 'error' ? code : null;
   const dot = document.getElementById('syncStatusDot');
   const txt = document.getElementById('syncStatusText');
   if (dot) dot.dataset.state = state;
   if (txt) txt.textContent = message;
+
+  const rulesHelpEl = document.getElementById('cloudRulesHelp');
+  if (rulesHelpEl) {
+    const isPermErr = state === 'error' && code === 'permission-denied';
+    rulesHelpEl.classList.toggle('cloud-rules-help--alert', isPermErr);
+    if (isPermErr) {
+      rulesHelpEl.open = true;
+    }
+  }
 }
 
 /**

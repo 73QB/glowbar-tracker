@@ -369,6 +369,43 @@
         <label class="form-label" for="inputFirebaseAppId">Firebase App ID (Tùy chọn)</label>
         <input type="text" id="inputFirebaseAppId" class="form-input" placeholder="VD: 1:123456789:web:abcdef" />
 
+        <details id="cloudRulesHelp" class="cloud-rules-help">
+          <summary class="cloud-rules-help__summary">
+            🛠️ Khắc phục lỗi "Missing or insufficient permissions" (Hết hạn Test Mode 30 ngày)
+          </summary>
+          <div class="cloud-rules-help__body">
+            <p>
+              Chế độ <strong>Test Mode</strong> của Firebase tự động hết hạn sau <strong>30 ngày</strong>.
+              Dữ liệu trên máy bạn vẫn an toàn trong <code>localStorage</code>. Hãy dán quy tắc vĩnh viễn bên dưới vào tab <strong>Firestore Database → Rules</strong> rồi bấm <strong>Publish</strong>:
+            </p>
+            <pre class="cloud-rules-help__code" id="firestoreRulesSnippet">rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /glowbar_workspaces/{syncKey} {
+      allow list, delete: if false;
+      allow get: if syncKey.size() &gt;= 4;
+      allow create, update: if syncKey.size() &gt;= 4
+        &amp;&amp; request.resource.data.projects is list;
+    }
+  }
+}</pre>
+            <div class="cloud-rules-help__actions">
+              <button type="button" id="btnCopyFirestoreRules" class="sub-bar__action-btn sub-bar__action-btn--timer">
+                📋 Sao chép Rules
+              </button>
+              <a
+                id="linkFirebaseRules"
+                href="https://console.firebase.google.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="sub-bar__action-btn"
+              >
+                🔗 Mở Firebase Rules ↗
+              </a>
+            </div>
+          </div>
+        </details>
+
         <hr class="divider" />
         <div class="backup-row">
           <button type="button" id="btnForceSyncNow" class="btn btn--ghost">🔄 Đồng bộ ngay</button>

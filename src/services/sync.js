@@ -198,36 +198,36 @@ export function normalizeAppState(rawState) {
 
   const timerLogs = Array.isArray(rawState.timerLogs)
     ? rawState.timerLogs
-        .filter((item) => item && typeof item === 'object')
-        .slice(0, 150)
-        .map((item) => ({
-          id: typeof item.id === 'string' && item.id ? item.id : generateId('tlog'),
-          projectId: String(item.projectId || ''),
-          projectTitle: String(item.projectTitle || 'Dự án'),
-          subTaskId: String(item.subTaskId || ''),
-          subTaskTitle: String(item.subTaskTitle || 'Công việc'),
-          minutes: Math.max(1, Math.round((Number(item.minutes) || 25) * 10) / 10),
-          completedAt: Number.isFinite(Number(item.completedAt)) ? Number(item.completedAt) : Date.now()
-        }))
+      .filter((item) => item && typeof item === 'object')
+      .slice(0, 150)
+      .map((item) => ({
+        id: typeof item.id === 'string' && item.id ? item.id : generateId('tlog'),
+        projectId: String(item.projectId || ''),
+        projectTitle: String(item.projectTitle || 'Dự án'),
+        subTaskId: String(item.subTaskId || ''),
+        subTaskTitle: String(item.subTaskTitle || 'Công việc'),
+        minutes: Math.max(1, Math.round((Number(item.minutes) || 25) * 10) / 10),
+        completedAt: Number.isFinite(Number(item.completedAt)) ? Number(item.completedAt) : Date.now()
+      }))
     : [];
 
   const deletedProjectIds = Array.isArray(rawState.deletedProjectIds)
     ? Array.from(
-        new Set(rawState.deletedProjectIds.filter((id) => typeof id === 'string' && id.trim()))
-      ).slice(-200)
+      new Set(rawState.deletedProjectIds.filter((id) => typeof id === 'string' && id.trim()))
+    ).slice(-200)
     : [];
 
   const deletedCountdownIds = Array.isArray(rawState.deletedCountdownIds)
     ? Array.from(
-        new Set(rawState.deletedCountdownIds.filter((id) => typeof id === 'string' && id.trim()))
-      ).slice(-200)
+      new Set(rawState.deletedCountdownIds.filter((id) => typeof id === 'string' && id.trim()))
+    ).slice(-200)
     : [];
 
   const countdowns = Array.isArray(rawState.countdowns)
     ? rawState.countdowns
-        .filter((item) => item && typeof item === 'object')
-        .slice(0, 50)
-        .map((item) => createCountdown(item))
+      .filter((item) => item && typeof item === 'object')
+      .slice(0, 50)
+      .map((item) => createCountdown(item))
     : [];
 
   return {
@@ -558,13 +558,54 @@ export function saveCloudConfig(config, storage = globalThis.localStorage) {
 }
 
 /**
+ * Phân loại lỗi trả về từ Firebase Firestore để hiển thị thông báo ngắn gọn, rõ nguyên nhân
+ * @param {any} err
+ * @param {'pull' | 'snapshot' | 'push'} [phase]
+ * @returns {{ code: 'permission-denied' | 'network' | 'unknown', message: string }}
+ */
+export function classifyCloudError(err, phase = 'pull') {
+  const rawCode = String(err?.code || '').toLowerCase();
+  const rawMsg = String(err?.message || '');
+
+  if (
+    rawCode === 'permission-denied' ||
+    /missing or insufficient permissions|permission[-_\s]?denied/i.test(rawMsg)
+  ) {
+    return {
+      code: 'permission-denied',
+      message: 'Hết quyền Firestore · Bấm xem cách sửa'
+    };
+  }
+
+  if (
+    rawCode === 'unavailable' ||
+    rawCode === 'failed-precondition' ||
+    /offline|network|failed to fetch|could not reach/i.test(rawMsg)
+  ) {
+    return {
+      code: 'network',
+      message: phase === 'push'
+        ? 'Tạm lưu Offline (Chờ mạng)'
+        : 'Mất mạng · Đang dùng dữ liệu cục bộ'
+    };
+  }
+
+  return {
+    code: 'unknown',
+    message: phase === 'push'
+      ? `Tạm lưu Offline: ${rawMsg || 'Lỗi ghi Firestore'}`
+      : `Lỗi đồng bộ: ${rawMsg || 'Không thể kết nối Firestore'}`
+  };
+}
+
+/**
  * Khởi tạo kết nối đồng bộ thời gian thực với Firebase Firestore (F11, D04, AC08)
  * Nạp động Firebase Modular SDK v10.12.2 từ CDN Google gstatic khi người dùng bật Cloud Sync.
  * Tuân thủ nguyên tắc Pull-Before-Push: luôn kéo dữ liệu từ đám mây về hợp nhất trước khi đẩy lên.
  * @param {Object} firebaseConfig - { apiKey, projectId, appId, ... }
  * @param {string} syncKey - Mã phòng đồng bộ cá nhân
  * @param {(remoteState: Object, meta?: { source: string }) => void} onRemoteUpdate - Callback khi có dữ liệu mới từ đám mây
- * @param {(status: { state: 'connecting'|'connected'|'offline'|'error', message: string }) => void} [onStatusChange]
+ * @param {(status: { state: 'connecting'|'connected'|'offline'|'error', code?: string, message: string }) => void} [onStatusChange]
  */
 export async function initCloudSync(firebaseConfig, syncKey, onRemoteUpdate, onStatusChange) {
   const cleanKey = typeof syncKey === 'string' ? syncKey.trim() : '';
@@ -576,7 +617,7 @@ export async function initCloudSync(firebaseConfig, syncKey, onRemoteUpdate, onS
     return {
       pushState: async () => false,
       pullNow: async () => null,
-      disconnect: () => {}
+      disconnect: () => { }
     };
   }
 
@@ -591,7 +632,9 @@ export async function initCloudSync(firebaseConfig, syncKey, onRemoteUpdate, onS
       import('https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js')
     ]);
 
-    const appName = `glowbar_${cleanKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    const safeProj = String(firebaseConfig.projectId).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safeKey = cleanKey.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const appName = `glowbar_${safeProj}_${safeKey}`;
     const existingApps = appModule.getApps();
     const app = existingApps.find((a) => a.name === appName)
       || appModule.initializeApp(firebaseConfig, appName);
@@ -610,7 +653,10 @@ export async function initCloudSync(firebaseConfig, syncKey, onRemoteUpdate, onS
         if (typeof firestoreModule.getDocFromServer === 'function') {
           try {
             snapshot = await firestoreModule.getDocFromServer(docRef);
-          } catch {
+          } catch (serverErr) {
+            if (classifyCloudError(serverErr, 'pull').code === 'permission-denied') {
+              throw serverErr;
+            }
             snapshot = await firestoreModule.getDoc(docRef);
           }
         } else {
@@ -634,9 +680,11 @@ export async function initCloudSync(firebaseConfig, syncKey, onRemoteUpdate, onS
         return null;
       } catch (err) {
         if (!isDisposed) {
+          const info = classifyCloudError(err, 'pull');
           onStatusChange?.({
             state: 'error',
-            message: `Lỗi tải dữ liệu đám mây: ${err?.message || 'Kiểm tra kết nối mạng'}`
+            code: info.code,
+            message: info.message
           });
         }
         return undefined;
@@ -664,9 +712,11 @@ export async function initCloudSync(firebaseConfig, syncKey, onRemoteUpdate, onS
       },
       (err) => {
         if (isDisposed) return;
+        const info = classifyCloudError(err, 'snapshot');
         onStatusChange?.({
           state: 'error',
-          message: `Lỗi đồng bộ: ${err?.message || 'Không thể kết nối Firestore'}`
+          code: info.code,
+          message: info.message
         });
       }
     );
@@ -690,9 +740,11 @@ export async function initCloudSync(firebaseConfig, syncKey, onRemoteUpdate, onS
           });
           return true;
         } catch (err) {
+          const info = classifyCloudError(err, 'push');
           onStatusChange?.({
             state: 'error',
-            message: `Tạm lưu Offline (Chờ mạng): ${err?.message || ''}`
+            code: info.code,
+            message: info.message
           });
           return false;
         }
@@ -714,7 +766,7 @@ export async function initCloudSync(firebaseConfig, syncKey, onRemoteUpdate, onS
     return {
       pushState: async () => false,
       pullNow: async () => null,
-      disconnect: () => {}
+      disconnect: () => { }
     };
   }
 }
