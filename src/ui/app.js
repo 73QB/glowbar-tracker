@@ -39,7 +39,6 @@ import {
   initCloudSync,
   loadCloudConfig,
   saveCloudConfig,
-  createDefaultSeedState,
   normalizeAppState,
   recordDailyActivity
 } from '../services/sync.js';
@@ -1933,14 +1932,6 @@ function bindEvents() {
     } finally {
       fileInputEl.value = '';
     }
-  });
-
-  // Khôi phục dữ liệu mẫu
-  document.getElementById('btnResetDemoData')?.addEventListener('click', () => {
-    const seed = createDefaultSeedState();
-    commitState(seed);
-    document.getElementById('modalCloudSync')?.close?.();
-    showToast('↺ Đã khôi phục dữ liệu mẫu ban đầu.', { showUndo: true });
   });
 }
 
